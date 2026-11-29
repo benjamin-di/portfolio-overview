@@ -1,0 +1,35 @@
+lots:
+  - account: BrokerAlpha
+    name: Synthetic Global Tech ETF
+    isin: SYNTH_EQ_US01
+    ticker: SGT.US
+    ccy: USD
+    asset_class: Equity ETF
+    qty: 500
+    avg_cost_local: 180.0
+    country: United States
+    sector: Technology
+    issuer: Synthetic ETF Issuer
+  - account: CustodianBeta
+    name: Synthetic Euro Bank Equity
+    isin: SYNTH_EQ_EU01
+    ticker: SEB.EU
+    ccy: EUR
+    asset_class: Equity
+    qty: 2000
+    avg_cost_local: 22.0
+    country: Germany
+    sector: Financials
+    issuer: Synthetic Euro Bank
+  - account: CustodianBeta
+    name: Synthetic Euro Bank 6.5% AT1
+    isin: SYNTH_AT1_01
+    ticker: SAT1.EU
+    ccy: EUR
+    asset_class: Bond
+    is_bond: true
+    qty: 100000
+    avg_cost_local: 97.5
+    country: Germany
+    sector: Financials
+    issuer: Synthetic Euro Bank

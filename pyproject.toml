@@ -1,0 +1,72 @@
+[project]
+name = "portfolio-overview"
+version = "0.1.0"
+description = "Data-contract, base-currency-agnostic multi-custodian portfolio valuation, performance, risk, bond analytics, and Excel workbook engine"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "benjamin-di" }]
+requires-python = ">=3.11"
+keywords = ["portfolio", "accounting", "valuation", "twr", "var", "expected-shortfall", "ibkr", "finance", "openpyxl"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = [
+    "eod-market-data>=0.1.0,<1",
+    "fhs-market-risk>=0.1.0,<1",
+    "ibkr-flex-accounting>=0.1.0,<1",
+    "openpyxl>=3.1,<4",
+    "pandas>=2.2,<3.1",
+    "portfolio-twr>=0.1.0,<1",
+    "PyYAML>=6,<7",
+]
+
+[project.optional-dependencies]
+bonds = [
+    "callable-bond-analytics>=0.1.0,<1",
+]
+
+[project.scripts]
+portfolio-overview = "portfolio_overview.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/benjamin-di/portfolio-overview"
+Issues = "https://github.com/benjamin-di/portfolio-overview/issues"
+
+[dependency-groups]
+dev = [
+    "callable-bond-analytics>=0.1.0,<1",
+    "pytest>=8",
+    "ruff>=0.14",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/portfolio_overview"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "RUF"]
+ignore = ["S101", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "E501", "B905"]

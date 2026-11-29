@@ -1,0 +1,17 @@
+bonds:
+  - isin: SYNTH_AT1_01
+    name: Synthetic Euro Bank 6.5% AT1
+    coupon: 0.065
+    frequency: 2
+    pay_anchors:
+      - [5, 15]
+      - [11, 15]
+    day_count: ACT/ACT
+    payment_convention: Following
+    payment_calendar: TARGET
+    settlement_days: 2
+    first_call: "2030-05-15"
+    call_price: 100.0
+    reset:
+      date: "2030-05-15"
+      margin: 0.0425

@@ -1,0 +1,16 @@
+cash:
+  - account: BrokerAlpha
+    name: Broker USD Cash
+    ccy: USD
+    balance_local: 25000.0
+    as_of: "2026-06-05"
+  - account: CustodianBeta
+    name: Custodian EUR Cash
+    ccy: EUR
+    balance_local: 15000.0
+    as_of: "2026-06-05"
+  - account: CashBankGamma
+    name: Savings GBP
+    ccy: GBP
+    balance_local: 10000.0
+    as_of: "2026-06-05"

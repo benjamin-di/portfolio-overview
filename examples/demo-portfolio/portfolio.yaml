@@ -1,0 +1,11 @@
+base_currency: USD
+valuation_date: "2026-06-05"
+anchor_date: "2025-12-31"
+display_timezone: UTC
+fx_shock: 0.10
+fx_materiality: 0.01
+risk_free_rate: 0.03
+themes:
+  SYNTH_EQ_US01: Global Tech
+  SYNTH_EQ_EU01: European Financials
+  SYNTH_AT1_01: Bank Capital

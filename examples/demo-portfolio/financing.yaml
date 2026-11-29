@@ -1,0 +1,9 @@
+credit_facilities:
+  - account: CustodianBeta
+    name: Margin Credit Line
+    ccy: EUR
+    principal_local: 30000.0
+    as_of: "2026-06-05"
+    accrued_base: -120.0
+    rate: 0.0325
+    maturity: "2026-09-30"
