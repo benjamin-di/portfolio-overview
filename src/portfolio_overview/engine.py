@@ -65,6 +65,7 @@ def evaluate(book: PortfolioBook) -> PortfolioReport:
         positions=bal["positions"],
         allocation_by_exposure=bal["allocation_by_exposure"],
         allocation_by_theme=bal["allocation_by_theme"],
+        allocation_by_nav=bal["allocation_by_nav"],
         currency_sensitivity=ccy_sens,
         market_risk=risk_out,
         bond_analytics=bond_out,

@@ -865,7 +865,7 @@ wheels = [
 
 [[package]]
 name = "portfolio-overview"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "eod-market-data" },
@@ -897,7 +897,7 @@ requires-dist = [
     { name = "ibkr-flex-accounting", specifier = ">=0.1.0,<1" },
     { name = "openpyxl", specifier = ">=3.1,<4" },
     { name = "pandas", specifier = ">=2.2,<3.1" },
-    { name = "portfolio-twr", specifier = ">=0.1.0,<1" },
+    { name = "portfolio-twr", specifier = ">=0.2.0,<1" },
     { name = "pyyaml", specifier = ">=6,<7" },
 ]
 provides-extras = ["bonds"]
@@ -911,11 +911,11 @@ dev = [
 
 [[package]]
 name = "portfolio-twr"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/21/4a/4de2ddde8ba053c5759c5054d6b2776f3af8be5ccbe3f4cf8a0f17aba835/portfolio_twr-0.1.0.tar.gz", hash = "sha256:11534a0f5a01d37f3448f74d9fa2ec70b2ddeccf51ff24233315f28ff31311ce", size = 16641, upload-time = "2026-11-29T13:15:46.418Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fa/6b/19f9d594d650ed11105659a6a7e2695faa130b5aed2f085e47aeb97637b8/portfolio_twr-0.2.0.tar.gz", hash = "sha256:acf6da10c9c07bfc18fc2076da5c2626fb5f40d8212efcf4f56fc0995ceadb7f", size = 19000, upload-time = "2026-11-29T23:51:12.111Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5c/b1/6110c0dd202f7c4a248bd793fc6ec5d68b3102d117e0f433adeccf2a985b/portfolio_twr-0.1.0-py3-none-any.whl", hash = "sha256:6e7a6ecac3a8f07dea2b68a2b12136a3bf7efaa3a3ea0c62d87dd766520819ac", size = 10497, upload-time = "2026-11-29T13:15:45.701Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/92/ff6eda8975ddfa6925d08f245870cd4f1d6ddcd46c6c18a400f54e3a96e6/portfolio_twr-0.2.0-py3-none-any.whl", hash = "sha256:41b06a61b6871b57144261c86ee6ae22763c47dd429acd442d1151a4de8b322c", size = 12499, upload-time = "2026-11-29T23:51:11.346Z" },
 ]
 
 [[package]]

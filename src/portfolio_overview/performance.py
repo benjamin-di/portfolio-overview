@@ -14,6 +14,7 @@ from portfolio_twr import (
     linked_twr,
     modified_dietz,
     monthly_returns,
+    period_mwr,
     risk_statistics,
 )
 
@@ -77,9 +78,9 @@ def evaluate_performance(book: PortfolioBook, nav: float, anchor_date: date, val
                 label: benchmark_statistics(sorted_perf, series) for label, series in bench_series.items()
             }
 
-    # Optional Modified Dietz when opening_nav + expected_period_pnl are supplied.
-    if cfg.opening_nav is not None and cfg.expected_period_pnl is not None:
-        flows = [
+    # Optional Money-Weighted Return (XIRR / period MWR) when opening_nav is supplied.
+    if cfg.opening_nav is not None:
+        ext_flows = [
             {
                 "id": f.id,
                 "date": f.date.isoformat(),
@@ -89,18 +90,23 @@ def evaluate_performance(book: PortfolioBook, nav: float, anchor_date: date, val
             for f in book.cash_flows
             if f.kind == "external_equity" and anchor_date < f.date <= val_date
         ]
-        try:
-            out["modified_dietz"] = modified_dietz(
-                cfg.opening_nav,
-                nav,
-                anchor_date,
-                val_date,
-                flows,
-                cfg.expected_period_pnl,
-                amount_key="amount",
-                currency_label=cfg.base_currency,
-            )
-        except PerformanceUnavailable as exc:
-            out["modified_dietz"] = {"value": None, "reason": str(exc)}
+        mwr_annual, mwr_period = period_mwr(cfg.opening_nav, nav, anchor_date, val_date, ext_flows)
+        out["mwr"] = {"period": mwr_period, "annual_xirr": mwr_annual}
+
+        # Optional reconciled Modified Dietz when expected_period_pnl is also supplied.
+        if cfg.expected_period_pnl is not None:
+            try:
+                out["modified_dietz"] = modified_dietz(
+                    cfg.opening_nav,
+                    nav,
+                    anchor_date,
+                    val_date,
+                    ext_flows,
+                    cfg.expected_period_pnl,
+                    amount_key="amount",
+                    currency_label=cfg.base_currency,
+                )
+            except PerformanceUnavailable as exc:
+                out["modified_dietz"] = {"value": None, "reason": str(exc)}
 
     return out

@@ -154,14 +154,20 @@ def render_workbook(report: PortfolioReport, output_path: Path | str) -> Path:
             ws_pos.cell(row=ws_pos.max_row, column=col).number_format = num_fmt
     _autofit(ws_pos)
 
-    # 4. Allocation & FX tab
+    # 4. Allocation & FX tab (100% NAV reconciliation)
     ws_alloc = wb.create_sheet("Allocation & FX")
-    ws_alloc.append(["Exposure Class", f"MV ({ccy})", "Weight of NAV"])
+    ws_alloc.append(["NAV Component", f"Value ({ccy})", "Weight of NAV"])
     _style_header(ws_alloc, 1, 3)
-    for label, val in report.allocation_by_exposure.items():
+    alloc_rows = report.allocation_by_nav or report.allocation_by_exposure
+    for label, val in alloc_rows.items():
         ws_alloc.append([label, val, (val / report.nav) if report.nav > 0 else None])
         ws_alloc.cell(row=ws_alloc.max_row, column=2).number_format = num_fmt
         ws_alloc.cell(row=ws_alloc.max_row, column=3).number_format = pct_fmt
+    ws_alloc.append(["Total NAV", sum(alloc_rows.values()), 1.0 if report.nav > 0 else None])
+    for col in range(1, 4):
+        ws_alloc.cell(row=ws_alloc.max_row, column=col).font = _BOLD_FONT
+    ws_alloc.cell(row=ws_alloc.max_row, column=2).number_format = num_fmt
+    ws_alloc.cell(row=ws_alloc.max_row, column=3).number_format = pct_fmt
     if report.currency_sensitivity and report.currency_sensitivity.get("rows"):
         ws_alloc.append([])
         hdr_row = ws_alloc.max_row + 1

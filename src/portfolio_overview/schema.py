@@ -138,6 +138,7 @@ class PositionValuation:
     theme: str = "Unclassified"
     source: str = "manual"
     bond_yield: dict[str, Any] | None = None
+    notional_base: float | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +172,7 @@ class PortfolioReport:
     performance: dict[str, Any]
     credit_facilities: list[dict[str, Any]]
     findings: list[dict[str, Any]] = field(default_factory=list)
+    allocation_by_nav: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

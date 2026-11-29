@@ -436,3 +436,128 @@ def test_split_and_staleness_findings_and_split_adjusted_benchmarks():
     assert bad["ytc"] is None
     assert bad["accrued"] == pytest.approx(0.0)
     assert "Unavailable:" in bad["status"]
+
+
+def test_ibkr_accruals_issues_nav_check_unrealized_and_futures_risk_notional():
+    from datetime import date, timedelta
+    from decimal import Decimal
+
+    import pandas as pd
+
+    book = load_book(DEMO_DIR)
+    days = []
+    cur = date(2026, 2, 16)
+    while len(days) < 75:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur += timedelta(days=1)
+    rows = [
+        {
+            "Date": d,
+            "ISIN": "FUT_SYNTH_01",
+            "Ticker": "ESU6",
+            "Bloomberg": "ESU6",
+            "Asset class": "Future",
+            "Currency": "USD",
+            "Close local": 5000.0 * (1.0 + 0.008 * ((i % 7) - 3)),
+            "Source": "synthetic",
+        }
+        for i, d in enumerate(days)
+    ]
+    book.lots, book.cash, book.credit_facilities = [], [], []
+    book.market_history = pd.DataFrame(rows)
+    book.config = type(book.config)(**{**book.config.__dict__, "valuation_date": days[-1]})
+    book.broker_snapshots = [
+        {
+            "account": "IBKR_FULL",
+            "end": days[-1].isoformat(),
+            "base_currency": "USD",
+            "nav": {
+                "total": Decimal("16250.00"),
+                "cash": Decimal("10000.00"),
+                "stock": Decimal("5000.00"),
+                "bonds": Decimal("0"),
+                "interestAccruals": Decimal("500.00"),
+                "dividendAccruals": Decimal("750.00"),
+            },
+            "accruals": {
+                "dividendAccruals": {"USD": Decimal("750.00")},
+                "interestAccruals": {"USD": Decimal("500.00")},
+            },
+            "broker_accruals": {"USD": Decimal("500.00")},
+            "issues": [{"code": "fx_rates_derived", "message": "IBKR closing FX table was blank"}],
+            "positions": [
+                {
+                    "isin": "SYNTH_BRK_EQ",
+                    "symbol": "SBEQ",
+                    "name": "Synthetic Broker Equity",
+                    "asset": "STK",
+                    "ccy": "USD",
+                    "qty": Decimal("100"),
+                    "price": Decimal("50"),
+                    "value": Decimal("5000"),
+                    "fx": Decimal("1"),
+                    "accrued": None,
+                    "cost": Decimal("4200"),
+                },
+                {
+                    "isin": "FUT_SYNTH_01",
+                    "symbol": "ESU6",
+                    "name": "Synthetic Index Future",
+                    "asset": "FUT",
+                    "ccy": "USD",
+                    "qty": Decimal("2"),
+                    "price": Decimal("5000"),
+                    "value": Decimal("500000"),
+                    "nav_value": Decimal("0"),
+                    "notional_value": Decimal("500000"),
+                    "fx": Decimal("1"),
+                    "accrued": None,
+                    "cost": None,
+                },
+            ],
+            "cash": [{"ccy": "USD", "balance": Decimal("10000"), "fx": Decimal("1")}],
+        }
+    ]
+    report = evaluate(book)
+    # 1. IBKR dividendAccruals (750) + broker_accruals (500) reconcile exactly to nav.total (16,250).
+    assert report.nav == pytest.approx(16250.0, abs=1e-6)
+    assert sum(report.allocation_by_nav.values()) == pytest.approx(report.nav, abs=1e-6)
+    # 2. Broker issues forwarded; no nav mismatch finding.
+    codes = {f["code"] for f in report.findings}
+    assert "fx_rates_derived" in codes
+    assert "broker_nav_mismatch" not in codes
+    # 3. Broker equity unrealized_base populated; futures notional_base preserved & enters FHS market risk.
+    eq = next(p for p in report.positions if p.isin == "SYNTH_BRK_EQ")
+    assert eq.unrealized_base == pytest.approx(800.0, abs=1e-6)
+    fut = next(p for p in report.positions if p.isin == "FUT_SYNTH_01")
+    assert fut.mv_base == pytest.approx(0.0)
+    assert fut.notional_base == pytest.approx(500000.0)
+    assert report.market_risk is not None
+    assert report.market_risk.get("covered_securities", 0.0) >= 500000.0 - 1.0
+
+    # 4. If nav.total diverges, broker_nav_mismatch finding is emitted.
+    book.broker_snapshots[0]["nav"]["total"] = Decimal("99999.00")
+    report_bad = evaluate(book)
+    assert any(f["code"] == "broker_nav_mismatch" for f in report_bad.findings)
+
+
+def test_mwr_works_with_opening_nav_only_and_allocation_by_nav_reconciles():
+    from datetime import date
+
+    from portfolio_overview.schema import CashFlow
+
+    book = load_book(DEMO_DIR)
+    base_report = evaluate(book)
+    assert sum(base_report.allocation_by_nav.values()) == pytest.approx(base_report.nav, abs=1e-6)
+    assert any(f["code"] == "cost_basis_fx_approximated" for f in base_report.findings)
+
+    # Supply opening_nav without expected_period_pnl -> MWR still computes cleanly.
+    book.config = type(book.config)(
+        **{**book.config.__dict__, "opening_nav": base_report.nav - 5000.0, "expected_period_pnl": None}
+    )
+    book.cash_flows = [CashFlow(id="cf-1", date=date(2026, 3, 15), kind="external_equity", amount_base=1000.0)]
+    report = evaluate(book)
+    assert report.performance["mwr"]["period"] is not None
+    assert report.performance["mwr"]["annual_xirr"] is not None
+    assert "modified_dietz" not in report.performance

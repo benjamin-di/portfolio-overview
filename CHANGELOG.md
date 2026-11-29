@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0] - 2026-11-30
+
+### Added
+- Wire `portfolio_twr.period_mwr` into `performance.py` whenever `config.opening_nav` is supplied (computing period MWR and ACT/365 annual XIRR without requiring `expected_period_pnl`).
+- Add `notional_base` on `PositionValuation` and pass `"notional"` to `fhs-market-risk` so daily-settled futures enter VaR/ES at signed delta-equivalent notional instead of zero.
+- Add 100%-NAV `allocation_by_nav` (securities by exposure class + Net cash, Accruals, Debt) and render it in the `Allocation & FX` workbook tab.
+
+### Fixed
+- Map IBKR Flex snapshot account-level accruals (`accruals.dividendAccruals`, `broker_accruals`), forward `snap.issues` into `report.findings`, and emit `broker_nav_mismatch` when computed account NAV diverges from `snap.nav.total`.
+- Compute `unrealized_base` for broker snapshot positions when `cost_basis_base` is present (non-futures), and emit `cost_basis_fx_approximated` when manual non-base lots fall back to valuation-date FX on `avg_cost_local`.
+
+### Upgrade
+- Action required: None (`portfolio-twr>=0.2.0,<1`).
+- Rollback: Pin `portfolio-overview==0.2.0`.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

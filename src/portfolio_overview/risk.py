@@ -100,6 +100,7 @@ def evaluate_risk(
                     "ccy": p.ccy,
                     "asset_class": p.asset_class,
                     "mv": p.mv_base,
+                    "notional": p.notional_base,
                     "risk_class": p.exposure_class,
                 }
                 for p in positions

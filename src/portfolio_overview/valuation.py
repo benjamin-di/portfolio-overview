@@ -250,6 +250,18 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             else (item.qty * item.avg_cost_local * scale * fx_rate if item.avg_cost_local > 0 else None)
             for item in lots
         ]
+        if ccy != base_ccy and any(item.cost_basis_base is None and item.avg_cost_local > 0 for item in lots):
+            findings.append(
+                {
+                    "code": "cost_basis_fx_approximated",
+                    "account": acct_name,
+                    "isin": isin,
+                    "message": (
+                        f"Cost basis for {first.name} ({isin}) translated from {ccy} at valuation-date FX; "
+                        "historical FX gain/loss is not separated"
+                    ),
+                }
+            )
         cost_base = sum(c for c in cost_parts if c is not None) if all(c is not None for c in cost_parts) else None
         unrealized = (mv_base - cost_base) if cost_base is not None else None
         theme = first.theme or cfg.themes.get(isin, "Unclassified")
@@ -307,15 +319,25 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             :10
         ]
         acct["dates"].add(snap_date)
+        snap_fx_map = {str(k).upper(): float(v) for k, v in (snap.get("fx") or {}).items()}
+        snap_sec_total = 0.0
+        snap_cash_total = 0.0
+        snap_accruals_total = 0.0
+
+        def _snap_fx(c: str, _fx_map: dict[str, float] = snap_fx_map) -> float:
+            if c == base_ccy:
+                return 1.0
+            if c in _fx_map:
+                return _fx_map[c]
+            return latest_fx(book.market_history, c, base_ccy, val_date)[0]
+
         for bp in snap.get("positions") or []:
             qty = float(bp.get("qty", 0.0))
             if abs(qty) < 1e-12:
                 continue
             ccy = str(bp.get("ccy", base_ccy)).upper()
             raw_fx = bp.get("market_fx") if bp.get("market_fx") is not None else bp.get("fx")
-            fx_rate = (
-                float(raw_fx) if raw_fx is not None else latest_fx(book.market_history, ccy, base_ccy, val_date)[0]
-            )
+            fx_rate = float(raw_fx) if raw_fx is not None else _snap_fx(ccy)
             if bp.get("nav_value") is not None:
                 mv_local = float(bp["nav_value"])
                 mv_base = mv_local * fx_rate
@@ -327,6 +349,7 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                 mv_base = mv_local * fx_rate
             else:
                 mv_local = mv_base = 0.0
+            notional_base = float(bp["notional_value"]) * fx_rate if bp.get("notional_value") is not None else None
             raw_accrued = bp.get("accrued")
             accrued_base = float(raw_accrued) * fx_rate if raw_accrued is not None else 0.0
             isin = str(bp.get("isin") or bp.get("symbol") or "")
@@ -334,6 +357,8 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             asset_cls = "Bond" if bp.get("asset") == "BOND" else ("Future" if bp.get("asset") == "FUT" else "Equity")
             econ_ccy = product_currency(isin, ccy, overrides=cfg.product_currency_overrides)
             exp_cls = classify_exposure(asset_cls, isin, name, "", cfg.exposure_overrides)
+            cost_base = float(bp["cost"]) * fx_rate if bp.get("cost") is not None else None
+            unrealized = (mv_base - cost_base) if (cost_base is not None and asset_cls != "Future") else None
             positions.append(
                 PositionValuation(
                     account=acct_name,
@@ -350,18 +375,22 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                     mv_local=mv_local,
                     mv_base=mv_base,
                     accrued_base=accrued_base,
-                    cost_basis_base=float(bp["cost"]) * fx_rate if bp.get("cost") is not None else None,
-                    unrealized_base=None,
+                    cost_basis_base=cost_base,
+                    unrealized_base=unrealized,
                     is_bond=asset_cls == "Bond",
                     theme=cfg.themes.get(isin, "Unclassified"),
                     source="broker_snapshot",
+                    notional_base=notional_base,
                 )
             )
             acct["securities"] += mv_base
             acct["accruals"] += accrued_base
+            snap_sec_total += mv_base
+            snap_accruals_total += accrued_base
             fx_components.append({"ccy": econ_ccy, "value": mv_base})
             if abs(accrued_base) > 1e-9:
                 fx_components.append({"ccy": ccy, "value": accrued_base})
+
         raw_cash = snap.get("cash") or {}
         if isinstance(raw_cash, dict):
             cash_entries = [(str(k).upper(), float(v), None) for k, v in raw_cash.items()]
@@ -375,11 +404,64 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                 for item in raw_cash
             ]
         for c_ccy, amount_local, snap_fx in cash_entries:
-            fx_rate = snap_fx if snap_fx is not None else latest_fx(book.market_history, c_ccy, base_ccy, val_date)[0]
+            fx_rate = snap_fx if snap_fx is not None else _snap_fx(c_ccy)
             amt_base = amount_local * fx_rate
             acct["cash"] += amt_base
+            snap_cash_total += amt_base
             fx_components.append({"ccy": c_ccy, "value": amt_base})
             broker_cash_for_risk.append({"account": acct_name, "ccy": c_ccy, "mv": amt_base})
+
+        # Account-level broker accruals (dividend receivables + cash/margin interest accruals).
+        raw_accruals = snap.get("accruals") or {}
+        div_accruals = raw_accruals.get("dividendAccruals") if isinstance(raw_accruals, dict) else None
+        if isinstance(div_accruals, dict):
+            for c_ccy, amt_local in div_accruals.items():
+                ccy_u = str(c_ccy).upper()
+                amt_base = float(amt_local) * _snap_fx(ccy_u)
+                if abs(amt_base) > 1e-9:
+                    acct["accruals"] += amt_base
+                    snap_accruals_total += amt_base
+                    fx_components.append({"ccy": ccy_u, "value": amt_base})
+        broker_accruals = snap.get("broker_accruals")
+        if isinstance(broker_accruals, dict):
+            for c_ccy, amt_local in broker_accruals.items():
+                ccy_u = str(c_ccy).upper()
+                amt_base = float(amt_local) * _snap_fx(ccy_u)
+                if abs(amt_base) > 1e-9:
+                    acct["accruals"] += amt_base
+                    snap_accruals_total += amt_base
+                    fx_components.append({"ccy": ccy_u, "value": amt_base})
+
+        # Forward broker parser/control issues into report findings.
+        for issue in snap.get("issues") or []:
+            if isinstance(issue, dict):
+                findings.append(
+                    {
+                        "code": str(issue.get("code") or "broker_issue"),
+                        "account": acct_name,
+                        "source": "broker_snapshot",
+                        "message": str(issue.get("message") or issue),
+                    }
+                )
+
+        # Reconcile computed snapshot NAV against broker-reported nav.total when present.
+        snap_nav = snap.get("nav")
+        if isinstance(snap_nav, dict) and snap_nav.get("total") is not None:
+            reported_total = float(snap_nav["total"])
+            computed_total = snap_sec_total + snap_cash_total + snap_accruals_total
+            diff = computed_total - reported_total
+            if abs(diff) > 1.0:
+                findings.append(
+                    {
+                        "code": "broker_nav_mismatch",
+                        "account": acct_name,
+                        "source": "broker_snapshot",
+                        "message": (
+                            f"Computed {acct_name} NAV ({computed_total:,.2f} {base_ccy}) differs from "
+                            f"broker reported total ({reported_total:,.2f} {base_ccy}) by {diff:+,.2f}"
+                        ),
+                    }
+                )
 
     # 3. Manual cash balances.
     manual_cash_for_risk: list[dict[str, Any]] = []
@@ -469,6 +551,18 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         alloc_exposure[p.exposure_class] += p.mv_base
         alloc_theme[p.theme] += p.mv_base
 
+    # 100%-NAV allocation including net cash, accruals, and debt so weights reconcile to 100% NAV.
+    alloc_nav: dict[str, float] = dict(sorted(alloc_exposure.items(), key=lambda kv: -kv[1]))
+    total_cash = sum(a.cash_base for a in accounts)
+    total_accruals = sum(a.accruals_base for a in accounts)
+    total_debt_fac = sum(a.debt_base for a in accounts)
+    if abs(total_cash) > 1e-6:
+        alloc_nav["Net cash"] = total_cash
+    if abs(total_accruals) > 1e-6:
+        alloc_nav["Accruals"] = total_accruals
+    if abs(total_debt_fac) > 1e-6:
+        alloc_nav["Debt"] = total_debt_fac
+
     return {
         "nav": nav,
         "gross_assets": gross_assets,
@@ -477,6 +571,7 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         "positions": positions,
         "allocation_by_exposure": dict(sorted(alloc_exposure.items(), key=lambda kv: -kv[1])),
         "allocation_by_theme": dict(sorted(alloc_theme.items(), key=lambda kv: -kv[1])),
+        "allocation_by_nav": alloc_nav,
         "fx_components": fx_components,
         "bond_summary_rows": bond_summary_rows,
         "facilities": facilities_out,
