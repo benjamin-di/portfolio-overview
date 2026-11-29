@@ -9,6 +9,7 @@ from typing import Any
 
 import pandas as pd
 import yaml
+from eod_market_data import store as eod_store
 from ibkr_flex_accounting import account as ibkr_account
 
 from .schema import (
@@ -55,6 +56,11 @@ def load_book(directory: Path | str) -> PortfolioBook:
         fx_shock=float(raw_cfg.get("fx_shock", 0.10)),
         fx_materiality=float(raw_cfg.get("fx_materiality", 0.01)),
         risk_free_rate=float(raw_cfg.get("risk_free_rate", 0.0)),
+        opening_nav=float(raw_cfg["opening_nav"]) if raw_cfg.get("opening_nav") is not None else None,
+        expected_period_pnl=(
+            float(raw_cfg["expected_period_pnl"]) if raw_cfg.get("expected_period_pnl") is not None else None
+        ),
+        reset_swap_rates={str(k): float(v) for k, v in (raw_cfg.get("reset_swap_rates") or {}).items()},
     )
 
     raw_lots = _load_yaml(root / "lots.yaml") or {}
@@ -157,7 +163,10 @@ def load_book(directory: Path | str) -> PortfolioBook:
     history: pd.DataFrame | None = None
     hist_path = root / "market-history.csv"
     if hist_path.exists():
-        history = pd.read_csv(hist_path)
+        try:
+            history = eod_store.read_history_df(hist_path)
+        except Exception:
+            history = pd.read_csv(hist_path)
         if "Date" in history.columns:
             history["Date"] = pd.to_datetime(history["Date"]).dt.date
 

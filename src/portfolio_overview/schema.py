@@ -24,6 +24,9 @@ class PortfolioConfig:
     fx_shock: float = 0.10
     fx_materiality: float = 0.01
     risk_free_rate: float = 0.0
+    opening_nav: float | None = None
+    expected_period_pnl: float | None = None
+    reset_swap_rates: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -128,6 +131,7 @@ class PositionValuation:
     cost_basis_base: float | None
     unrealized_base: float | None
     is_bond: bool = False
+    earmarked: bool = False
     country: str = "Unclassified"
     sector: str = "Unclassified"
     issuer: str = "Unclassified"

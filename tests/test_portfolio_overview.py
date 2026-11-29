@@ -35,6 +35,8 @@ def test_demo_portfolio_evaluates_and_reconciles_to_nav():
     # Market risk engine runs cleanly without KeyError / market_risk_unavailable finding.
     assert report.market_risk is not None
     assert not any(f.get("code") == "market_risk_unavailable" for f in report.findings)
+    # Fresh marks on historical val_date must not emit bogus wall-clock staleness findings.
+    assert not any(f.get("code") == "stale_market_price" for f in report.findings)
 
     # Callable bond analytics populated with percentage-scaled current_yield (~6.53%) and YTC.
     assert report.bond_analytics is not None
@@ -126,8 +128,11 @@ def test_broker_snapshot_ibkr_parse_shape_and_cash_list():
     assert abs(report.currency_sensitivity["reconciliation"]) < 0.01
 
 
-def test_optional_bonds_extra_import_error_degrades_cleanly(monkeypatch):
+def test_optional_bonds_extra_import_error_preserves_nav(monkeypatch):
     import builtins
+
+    book = load_book(DEMO_DIR)
+    report_with_bonds = evaluate(book)
 
     real_import = builtins.__import__
 
@@ -137,12 +142,152 @@ def test_optional_bonds_extra_import_error_degrades_cleanly(monkeypatch):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    book = load_book(DEMO_DIR)
     report = evaluate(book)
     assert report.bond_analytics is None
     bond_pos = next(p for p in report.positions if p.is_bond)
     assert bond_pos.bond_yield is not None
     assert "portfolio-overview[bonds]" in bond_pos.bond_yield["status"]
+    # Pure-Python ACT/ACT ICMA fallback keeps NAV identical even without QuantLib.
+    assert report.nav == pytest.approx(report_with_bonds.nav, abs=1e-4)
+
+
+def test_broker_snapshots_deduplicates_latest_per_account():
+    book = load_book(DEMO_DIR)
+    book.broker_snapshots = [
+        {
+            "account": "IBKR_DUP",
+            "end": "2026-06-04",
+            "positions": [],
+            "cash": [{"ccy": "USD", "balance": 1000.0, "fx": 1.0}],
+        },
+        {
+            "account": "IBKR_DUP",
+            "end": "2026-06-05",
+            "positions": [],
+            "cash": [{"ccy": "USD", "balance": 1250.0, "fx": 1.0}],
+        },
+        {
+            "account": "IBKR_DUP",
+            "end": "2026-06-06",  # after val_date -> ignored
+            "positions": [],
+            "cash": [{"ccy": "USD", "balance": 9999.0, "fx": 1.0}],
+        },
+    ]
+    report = evaluate(book)
+    acct = next(a for a in report.accounts if a.account == "IBKR_DUP")
+    assert acct.nav_base == pytest.approx(1250.0)
+
+
+def test_dual_listed_isin_disambiguation_and_lot_aggregation():
+    from datetime import date
+
+    import pandas as pd
+
+    from portfolio_overview.schema import Lot
+
+    book = load_book(DEMO_DIR)
+    # Two lots of the SAME ISIN in different currencies/tickers, plus a second lot of the same (account, isin, ccy).
+    book.lots = [
+        Lot(
+            account="Acct1",
+            name="Dual ETF USD",
+            isin="SYNTH_DUAL01",
+            ticker="DUAL.US",
+            ccy="USD",
+            asset_class="Equity ETF",
+            qty=10,
+        ),
+        Lot(
+            account="Acct1",
+            name="Dual ETF USD",
+            isin="SYNTH_DUAL01",
+            ticker="DUAL.US",
+            ccy="USD",
+            asset_class="Equity ETF",
+            qty=5,
+        ),
+        Lot(
+            account="Acct1",
+            name="Dual ETF EUR",
+            isin="SYNTH_DUAL01",
+            ticker="DUAL.EU",
+            ccy="EUR",
+            asset_class="Equity ETF",
+            qty=20,
+        ),
+    ]
+    book.market_history = pd.DataFrame(
+        [
+            {
+                "Date": date(2026, 6, 5),
+                "ISIN": "SYNTH_DUAL01",
+                "Ticker": "DUAL.US",
+                "Bloomberg": "DUAL US",
+                "Currency": "USD",
+                "Close local": 100.0,
+                "Source": "synthetic",
+            },
+            {
+                "Date": date(2026, 6, 5),
+                "ISIN": "SYNTH_DUAL01",
+                "Ticker": "DUAL.EU",
+                "Bloomberg": "DUAL EU",
+                "Currency": "EUR",
+                "Close local": 90.0,
+                "Source": "synthetic",
+            },
+            # Native eod-market-data inverse FX ticker USDEUR=X (units of EUR per 1 USD = 0.80 -> 1.25 USD/EUR)
+            {
+                "Date": date(2026, 6, 5),
+                "ISIN": "FX:USDEUR=X",
+                "Ticker": "USDEUR=X",
+                "Bloomberg": "USDEUR",
+                "Currency": "EUR",
+                "Close local": 0.80,
+                "Source": "synthetic",
+            },
+            {
+                "Date": date(2026, 6, 5),
+                "ISIN": "FX:USDGBP=X",
+                "Ticker": "USDGBP=X",
+                "Bloomberg": "USDGBP",
+                "Currency": "GBP",
+                "Close local": 0.80,
+                "Source": "synthetic",
+            },
+        ]
+    )
+    report = evaluate(book)
+    # 2 aggregated positions (USD qty=15 @ 100 = 1500 USD; EUR qty=20 @ 90 * 1.25 = 2250 USD)
+    assert len(report.positions) == 2
+    by_ccy = {p.ccy: p for p in report.positions}
+    assert by_ccy["USD"].qty == pytest.approx(15.0)
+    assert by_ccy["USD"].mv_base == pytest.approx(1500.0)
+    assert by_ccy["EUR"].mv_base == pytest.approx(2250.0)
+
+
+def test_benchmarks_ytp_from_reset_and_modified_dietz():
+    from datetime import date
+
+    from portfolio_overview.schema import CashFlow
+
+    book = load_book(DEMO_DIR)
+    base_report = evaluate(book)
+    book.config = type(book.config)(
+        **{
+            **book.config.__dict__,
+            "benchmarks": {"Global Tech": "SYNTH_EQ_US01"},
+            "reset_swap_rates": {"SYNTH_AT1_01": 0.025},
+            "opening_nav": base_report.nav - 5000.0,
+            "expected_period_pnl": 4000.0,
+        }
+    )
+    book.cash_flows = [CashFlow(id="cf-1", date=date(2026, 3, 15), kind="external_equity", amount_base=1000.0)]
+    report = evaluate(book)
+    assert "Global Tech" in (report.performance.get("benchmarks") or {})
+    assert report.performance["modified_dietz"]["value"] is not None
+    assert report.bond_analytics is not None
+    assert "ytw" in report.bond_analytics["bonds"][0]
 
 
 def test_market_risk_resolves_bloomberg_and_inverse_fx_over_70_sessions():
@@ -260,3 +405,34 @@ def test_broker_snapshot_futures_uses_nav_value_zero():
     fut_acct = next(a for a in report.accounts if a.account == "IBKR_FUT")
     assert fut_acct.securities_base == pytest.approx(0.0)
     assert fut_acct.nav_base == pytest.approx(10000.0)
+
+
+def test_split_and_staleness_findings_and_split_adjusted_benchmarks():
+    from datetime import date
+
+    from portfolio_overview.bonds import evaluate_bond
+    from portfolio_overview.performance import _extract_benchmark_returns
+
+    book = load_book(DEMO_DIR)
+    # Inject an unadjusted split annotation on SYNTH_EQ_US01 and make SYNTH_EQ_EU01 stale (drop 2026-06-05 mark).
+    hist = book.market_history.copy()
+    mask_split = (hist["ISIN"] == "SYNTH_EQ_US01") & (hist["Date"] == date(2026, 6, 5))
+    hist.loc[mask_split, "Source"] = "yahoo; split event 2"
+    hist.loc[mask_split, "Close local"] = hist.loc[mask_split, "Close local"] / 2.0
+    hist = hist[~((hist["ISIN"] == "SYNTH_EQ_EU01") & (hist["Date"] == date(2026, 6, 5)))].copy()
+    book.market_history = hist
+
+    report = evaluate(book)
+    codes = {(f["code"], f["isin"]) for f in report.findings}
+    assert ("unadjusted_split", "SYNTH_EQ_US01") in codes
+    assert ("stale_market_price", "SYNTH_EQ_EU01") in codes
+
+    # Benchmark return extraction adjusts for the 2:1 split instead of reporting a ~-50% crash.
+    rets = _extract_benchmark_returns(hist, {"Tech": "SYNTH_EQ_US01"})
+    assert abs(rets["Tech"]["2026-06-05"]) < 0.15
+
+    # Malformed bond terms must degrade gracefully instead of raising.
+    bad = evaluate_bond({"coupon": 0.05}, 100.0, date(2026, 6, 5))
+    assert bad["ytc"] is None
+    assert bad["accrued"] == pytest.approx(0.0)
+    assert "Unavailable:" in bad["status"]
