@@ -561,3 +561,252 @@ def test_mwr_works_with_opening_nav_only_and_allocation_by_nav_reconciles():
     assert report.performance["mwr"]["period"] is not None
     assert report.performance["mwr"]["annual_xirr"] is not None
     assert "modified_dietz" not in report.performance
+
+
+def test_init_and_fetch_handles_gbp_pence_weekends_fx_and_bloomberg_preservation(tmp_path: Path, monkeypatch):
+    from datetime import date
+
+    import pandas as pd
+    from eod_market_data import store as eod_store
+    from eod_market_data.providers import yfinance as eod_yf
+
+    from portfolio_overview import fetch as fetch_mod
+
+    # 1. init_portfolio creates a valid starter directory and refuses overwrite without --force.
+    root = tmp_path / "starter"
+    assert main(["init", str(root)]) == 0
+    assert (root / "portfolio.yaml").exists()
+    with pytest.raises(FileExistsError):
+        fetch_mod.init_portfolio(root, force=False)
+
+    # 2. Configure a GBp-quoted UK equity (ccy=GBP) + existing Bloomberg code in market-history.csv.
+    (root / "portfolio.yaml").write_text(
+        'base_currency: USD\nvaluation_date: "2026-06-05"\nanchor_date: "2026-05-01"\n',
+        encoding="utf-8",
+    )
+    (root / "lots.yaml").write_text(
+        "lots:\n"
+        "  - account: Acct1\n"
+        "    name: UK Pharma\n"
+        "    isin: SYNTH_UK01\n"
+        "    ticker: UKP.L\n"
+        "    ccy: GBP\n"
+        "    asset_class: Equity\n"
+        "    qty: 100\n"
+        "    avg_cost_local: 12.0\n",
+        encoding="utf-8",
+    )
+    (root / "cash.yaml").write_text("cash: []\n", encoding="utf-8")
+    # Seed an existing row with Bloomberg="UKP LN" to prove fetch preserves it without duplicating.
+    eod_store.write_history_df(
+        pd.DataFrame(
+            [
+                {
+                    "Date": date(2026, 6, 4),
+                    "ISIN": "SYNTH_UK01",
+                    "Ticker": "UKP.L",
+                    "Bloomberg": "UKP LN",
+                    "Name": "UK Pharma",
+                    "Asset class": "Equity",
+                    "Currency": "GBP",
+                    "Close local": 12.5,
+                    "Source": "manual",
+                }
+            ]
+        ),
+        root / "market-history.csv",
+    )
+
+    monkeypatch.setattr(fetch_mod, "_yf_quote_currency", lambda t: "GBp" if t == "UKP.L" else "USD")
+
+    def fake_fetch_prices(tkr, start, end):
+        # Include a Sunday bar (2026-05-31) that MUST be stripped, plus GBp pence prices (1300 GBp -> 13.0 GBP).
+        return pd.DataFrame(
+            {"Close": [1250.0, 1280.0, 1300.0], "Volume": [100.0, 200.0, 300.0]},
+            index=[date(2026, 5, 31), date(2026, 6, 4), date(2026, 6, 5)],
+        )
+
+    def fake_fetch_fx(pair, start, end):
+        return pd.Series(
+            [0.80, 0.80, 0.80],
+            index=[date(2026, 5, 31), date(2026, 6, 4), date(2026, 6, 5)],
+        )
+
+    monkeypatch.setattr(eod_yf, "fetch_prices", fake_fetch_prices)
+    monkeypatch.setattr(eod_yf, "fetch_fx", fake_fetch_fx)
+
+    res = fetch_mod.fetch_market_data(root, start=date(2026, 5, 1), end=date(2026, 6, 5))
+    assert res["fetched_securities"] == 1
+    assert res["fetched_fx"] == 1
+    assert any("Auto-scaled UKP.L" in w for w in res["warnings"])
+
+    df = eod_store.read_history_df(root / "market-history.csv")
+    # Weekend bar stripped; no duplicate (Date, ISIN) rows; Bloomberg preserved; FX Asset class == "FX".
+    assert all(d.weekday() < 5 for d in df["Date"])
+    uk_rows = df[df["ISIN"] == "SYNTH_UK01"]
+    assert set(uk_rows["Bloomberg"]) == {"UKP LN"}
+    assert len(uk_rows[uk_rows["Date"] == date(2026, 6, 5)]) == 1
+    assert float(uk_rows[uk_rows["Date"] == date(2026, 6, 5)].iloc[0]["Close local"]) == pytest.approx(13.0)
+    fx_rows = df[df["Asset class"] == "FX"]
+    assert set(fx_rows["Ticker"]) == {"USDGBP=X"}
+
+    # Evaluate the fetched directory end-to-end: 100 shares * £13.0 * (1/0.80 USD/GBP) = $1,625.00
+    report = evaluate(load_book(root))
+    assert report.nav == pytest.approx(1625.0, abs=1e-6)
+
+
+def test_derived_daily_twr_benchmark_fx_and_analytics_without_daily_perf_json(tmp_path: Path):
+    from datetime import date, timedelta
+
+    import pandas as pd
+
+    from portfolio_overview.schema import IncomeEvent, Lot
+
+    book = load_book(DEMO_DIR)
+    book.daily_performance = []  # Force built-in derivation!
+
+    # Build 65 weekday sessions with a carried USD lot, a mid-period EUR buy, a mid-period sold lot, and a dividend.
+    days = []
+    cur = date(2025, 12, 31)
+    while len(days) < 66:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur += timedelta(days=1)
+
+    rows = []
+    for i, d in enumerate(days):
+        rows.append(
+            {
+                "Date": d,
+                "ISIN": "SYNTH_EQ_US01",
+                "Ticker": "SGT.US",
+                "Bloomberg": "SGT US",
+                "Asset class": "Equity ETF",
+                "Currency": "USD",
+                "Close local": 100.0 * (1.0 + 0.001 * i),
+                "Source": "synthetic",
+            }
+        )
+        rows.append(
+            {
+                "Date": d,
+                "ISIN": "SYNTH_EQ_EU01",
+                "Ticker": "SEB.EU",
+                "Bloomberg": "SEB GY",
+                "Asset class": "Equity",
+                "Currency": "EUR",
+                "Close local": 50.0 * (1.0 + 0.0005 * i),
+                "Source": "synthetic",
+            }
+        )
+        rows.append(
+            {
+                "Date": d,
+                "ISIN": "SYNTH_SOLD",
+                "Ticker": "SLD.US",
+                "Bloomberg": "SLD US",
+                "Asset class": "Equity",
+                "Currency": "USD",
+                "Close local": 200.0 * (1.0 + 0.002 * i),
+                "Source": "synthetic",
+            }
+        )
+        rows.append(
+            {
+                "Date": d,
+                "ISIN": "FX:USDEUR=X",
+                "Ticker": "USDEUR=X",
+                "Bloomberg": "USDEUR",
+                "Asset class": "FX",
+                "Currency": "EUR",
+                "Close local": 0.90 - 0.0005 * i,  # EUR appreciates vs USD
+                "Source": "synthetic",
+            }
+        )
+    book.lots = [
+        Lot(
+            account="Acct1",
+            name="Tech ETF",
+            isin="SYNTH_EQ_US01",
+            ticker="SGT.US",
+            ccy="USD",
+            asset_class="Equity ETF",
+            qty=100.0,
+            avg_cost_local=95.0,
+            issuer="ETF Sponsor",
+        ),
+        Lot(
+            account="Acct1",
+            name="Euro Bank",
+            isin="SYNTH_EQ_EU01",
+            ticker="SEB.EU",
+            ccy="EUR",
+            asset_class="Equity",
+            qty=200.0,
+            cost_date=days[20],
+            avg_cost_local=50.5,
+            issuer="Euro Bank AG",
+        ),
+        Lot(
+            account="Acct1",
+            name="Sold Equity",
+            isin="SYNTH_SOLD",
+            ticker="SLD.US",
+            ccy="USD",
+            asset_class="Equity",
+            qty=50.0,
+            sold_date=days[35],
+            avg_cost_local=190.0,
+            sell_price_local=215.0,
+            issuer="Sold Corp",
+        ),
+    ]
+    book.cash = []
+    book.credit_facilities = []
+    book.income = [
+        IncomeEvent(
+            date=days[40], account="Acct1", isin="SYNTH_EQ_US01", amount_base=250.0, kind="dividend", ccy="USD"
+        ),
+        IncomeEvent(date=days[41], account="Acct1", isin="", amount_base=50.0, kind="interest", ccy="USD"),
+    ]
+    book.market_history = pd.DataFrame(rows)
+    book.config = type(book.config)(
+        **{
+            **book.config.__dict__,
+            "valuation_date": days[-1],
+            "anchor_date": days[0],
+            "benchmarks": {"Euro Bank Bench": "SYNTH_EQ_EU01"},
+        }
+    )
+
+    report = evaluate(book)
+    assert report.performance["series_source"] == "derived_manual_securities_sleeve"
+    assert report.performance["daily_sessions"] == 65
+    ptwr = report.performance["period_twr"]
+    assert ptwr["twr"] is not None and ptwr["twr"] > 0
+    contrib_sum = sum(ptwr["isin_contribution_pp"].values())
+    assert contrib_sum == pytest.approx(100.0 * ptwr["twr"], abs=1e-9)
+    # Benchmark returns include EUR->USD FX appreciation (so benchmark return > local return).
+    assert "Euro Bank Bench" in (report.performance.get("benchmarks") or {})
+
+    # Concentration: normalized over securities (sum(w)==1), ETF excluded from issuer HHI, issuer HHI=1.0 for 1 non-ETF.
+    assert report.concentration is not None
+    assert report.concentration["securities_count"] == 2
+    assert 0.5 <= report.concentration["security_hhi"] <= 1.0
+    assert report.concentration["issuer_hhi"] == pytest.approx(1.0)
+    assert report.concentration["classified_issuer_coverage"] == pytest.approx(1.0)
+
+    # Income summary captures both received events.
+    assert report.income_summary is not None
+    assert report.income_summary["total_base"] == pytest.approx(300.0)
+
+    # Workbook renders all new tabs cleanly and preserves Summary!B5 == nav.
+    xlsx = render_workbook(report, tmp_path / "full.xlsx")
+    wb = load_workbook(xlsx, data_only=True)
+    assert wb["Summary"]["B5"].value == pytest.approx(report.nav, abs=1e-6)
+    assert "Concentration & Income" in wb.sheetnames
+    assert "Findings" in wb.sheetnames
+    pr_text = "\n".join(str(c.value or "") for row in wb["Performance & Risk"].iter_rows() for c in row)
+    assert "Monthly Returns" in pr_text
+    assert "Benchmark Comparison" in pr_text
+    assert "Market Risk (EWMA Filtered Historical Simulation)" in pr_text

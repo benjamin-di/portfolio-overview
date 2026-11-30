@@ -27,6 +27,7 @@ class PortfolioConfig:
     opening_nav: float | None = None
     expected_period_pnl: float | None = None
     reset_swap_rates: dict[str, float] = field(default_factory=dict)
+    market_tickers: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,8 @@ class Lot:
     sold_date: date | None = None
     avg_cost_local: float = 0.0
     cost_basis_base: float | None = None
+    sell_price_local: float | None = None
+    price_divisor: float = 1.0
     country: str = "Unclassified"
     sector: str = "Unclassified"
     issuer: str = "Unclassified"
@@ -173,6 +176,8 @@ class PortfolioReport:
     credit_facilities: list[dict[str, Any]]
     findings: list[dict[str, Any]] = field(default_factory=list)
     allocation_by_nav: dict[str, float] = field(default_factory=dict)
+    concentration: dict[str, Any] | None = None
+    income_summary: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

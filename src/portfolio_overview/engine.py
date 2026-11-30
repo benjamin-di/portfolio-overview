@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from .analytics import concentration_metrics, summarize_income
 from .bonds import summarize_bonds
 from .performance import evaluate_performance
 from .risk import evaluate_risk
@@ -51,7 +52,9 @@ def evaluate(book: PortfolioBook) -> PortfolioReport:
         findings,
     )
     bond_out = summarize_bonds(bal["bond_summary_rows"])
-    perf_out = evaluate_performance(book, bal["nav"], anchor_date, val_date)
+    perf_out = evaluate_performance(book, bal["nav"], anchor_date, val_date, findings=findings)
+    conc_out = concentration_metrics(bal["positions"], bal["nav"])
+    inc_out = summarize_income(book.income, has_broker_snapshots=bool(book.broker_snapshots))
 
     return PortfolioReport(
         schema_version=SCHEMA_VERSION,
@@ -72,4 +75,6 @@ def evaluate(book: PortfolioBook) -> PortfolioReport:
         performance=perf_out,
         credit_facilities=bal["facilities"],
         findings=findings,
+        concentration=conc_out,
+        income_summary=inc_out,
     )

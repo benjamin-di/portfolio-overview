@@ -1,6 +1,7 @@
 """Data-contract, base-currency-agnostic multi-custodian portfolio overview engine."""
 
 from .engine import evaluate
+from .fetch import fetch_market_data, init_portfolio
 from .loaders import load_book
 from .schema import (
     SCHEMA_VERSION,
@@ -17,7 +18,7 @@ from .schema import (
 )
 from .workbook import render_workbook
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -33,6 +34,8 @@ __all__ = [
     "PositionValuation",
     "__version__",
     "evaluate",
+    "fetch_market_data",
+    "init_portfolio",
     "load_book",
     "render_workbook",
 ]

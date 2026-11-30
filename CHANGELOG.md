@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0] - 2026-11-30
+
+### Added
+- `cli` / `fetch`: opt-in `portfolio-overview init <dir>` starter scaffolder and `portfolio-overview fetch <dir>` EOD Yahoo price/FX fetcher (auto-scaling GBp/GBX ÷ 100, preserving non-empty `Bloomberg`, exact `"Asset class": "FX"`, weekend stripping, `completed_reporting_day()` cap, 3-year default lookback, and explicit `config.market_tickers` mapping). `evaluate(book)` remains 100% pure and zero-network.
+- `performance`: built-in securities-only daily TWR & geometric attribution builder (`derive_daily_performance`) when `daily-performance.json` is omitted, with `Lot.sell_price_local`, contiguous `weekday_sessions`, `coverage_pct`, and `derived_twr_partial_coverage` disclosure.
+- `analytics`: ISIN-aggregated Security HHI / Effective N (normalized over securities weights), classified-only Issuer HHI (with 80% coverage gate), Top-5/Top-10 shares, and Recorded Income Summary scoped to `book.income`.
+- `workbook`: complete rendering of EWMA FHS 1D/10D VaR & ES, Euler 97.5% ES contributors, walk-forward backtest, MWR/XIRR, Modified Dietz, Sharpe/Sortino/Calmar, monthly returns, benchmarks, FX up/down shocks, bond YTP/YTW & portfolio summary, `Concentration & Income`, and conditional `Findings` tab.
+
+### Fixed
+- Convert benchmark `Close local` returns to `base_currency` in `_extract_benchmark_returns` when benchmark `Currency != base_currency`.
+
+### Upgrade
+- Action required: None.
+- Rollback: Pin `portfolio-overview==0.3.0`.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

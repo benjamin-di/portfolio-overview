@@ -61,6 +61,7 @@ def load_book(directory: Path | str) -> PortfolioBook:
             float(raw_cfg["expected_period_pnl"]) if raw_cfg.get("expected_period_pnl") is not None else None
         ),
         reset_swap_rates={str(k): float(v) for k, v in (raw_cfg.get("reset_swap_rates") or {}).items()},
+        market_tickers=dict(raw_cfg.get("market_tickers") or {}),
     )
 
     raw_lots = _load_yaml(root / "lots.yaml") or {}
@@ -80,6 +81,8 @@ def load_book(directory: Path | str) -> PortfolioBook:
             sold_date=_opt_date(item.get("sold_date")),
             avg_cost_local=float(item.get("avg_cost_local", 0.0)),
             cost_basis_base=(float(item["cost_basis_base"]) if item.get("cost_basis_base") is not None else None),
+            sell_price_local=(float(item["sell_price_local"]) if item.get("sell_price_local") is not None else None),
+            price_divisor=float(item.get("price_divisor", 1.0)),
             country=str(item.get("country") or "Unclassified"),
             sector=str(item.get("sector") or "Unclassified"),
             issuer=str(item.get("issuer") or "Unclassified"),

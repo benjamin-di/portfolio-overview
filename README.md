@@ -41,8 +41,15 @@ pip install "portfolio-overview[bonds]"
 ## Quick Start
 
 ```bash
-portfolio-overview validate examples/demo-portfolio
-portfolio-overview build examples/demo-portfolio --out ./out
+# 1. Scaffold a starter portfolio (or run on examples/demo-portfolio)
+portfolio-overview init ./my-portfolio
+
+# 2. Fetch EOD security prices & FX pairs into market-history.csv (Yahoo Finance)
+portfolio-overview fetch ./my-portfolio
+
+# 3. Validate & build JSON report + Excel workbook (zero network IO)
+portfolio-overview validate ./my-portfolio
+portfolio-overview build ./my-portfolio --out ./out
 ```
 
 Or from Python:
