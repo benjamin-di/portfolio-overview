@@ -810,3 +810,39 @@ def test_derived_daily_twr_benchmark_fx_and_analytics_without_daily_perf_json(tm
     assert "Monthly Returns" in pr_text
     assert "Benchmark Comparison" in pr_text
     assert "Market Risk (EWMA Filtered Historical Simulation)" in pr_text
+
+
+def test_balances_that_cannot_describe_the_valuation_date_are_reported():
+    from dataclasses import replace
+    from datetime import timedelta
+
+    book = load_book(DEMO_DIR)
+    val_date = book.config.valuation_date
+
+    def codes(cash_age, snapshot_age):
+        book.cash = [replace(book.cash[0], balance_local=100.0, as_of=val_date - timedelta(days=cash_age))]
+        book.broker_snapshots = [
+            {
+                "account": "SYNTH_BROKER",
+                "end": (val_date - timedelta(days=snapshot_age)).isoformat(),
+                "cash": [{"ccy": book.config.base_currency, "balance": 50.0}],
+            }
+        ]
+        report = evaluate(book)
+        return report.nav, [
+            f["code"] for f in report.findings if f["code"] in ("stale_balance", "balance_after_valuation")
+        ]
+
+    fresh_nav, fresh = codes(31, 7)
+    assert fresh == []
+    old_nav, old = codes(32, 8)
+    assert old == ["stale_balance", "stale_balance"]
+    assert old_nav == pytest.approx(fresh_nav)  # reported, never silently dropped or changed
+    assert codes(-1, 0)[1] == ["balance_after_valuation"]
+
+    # A date in another format is a finding too; the balance still counts, as it always did.
+    book.broker_snapshots[0]["end"] = val_date.strftime("%d/%m/%Y")
+    book.cash[0] = replace(book.cash[0], as_of=val_date)
+    report = evaluate(book)
+    assert [f["code"] for f in report.findings if "balance" in f["code"]] == ["unreadable_balance_date"]
+    assert report.nav == pytest.approx(fresh_nav)

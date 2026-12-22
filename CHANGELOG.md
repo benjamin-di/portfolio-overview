@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0] - 2026-12-22
+
+### Changed
+
+- Require `eod-market-data[all]>=0.2.1`.
+
+### Added
+
+- Findings for balances that cannot describe the valuation date: `stale_balance` (cash and credit lines older than 31 days, broker snapshots older than 7 days), `balance_after_valuation` and `unreadable_balance_date`. The balances are still included unchanged.
+
+### Upgrade
+
+- Action required: None.
+- Rollback: Compatible with 0.4.0.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

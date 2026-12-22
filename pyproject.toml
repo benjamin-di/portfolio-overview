@@ -1,6 +1,6 @@
 [project]
 name = "portfolio-overview"
-version = "0.4.0"
+version = "0.5.0"
 description = "Data-contract, base-currency-agnostic multi-custodian portfolio valuation, performance, risk, bond analytics, and Excel workbook engine"
 readme = "README.md"
 license = "MIT"
@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 dependencies = [
-    "eod-market-data>=0.1.0,<1",
+    "eod-market-data[all]>=0.2.1,<1",
     "fhs-market-risk>=0.1.0,<1",
     "ibkr-flex-accounting>=0.1.0,<1",
     "openpyxl>=3.1,<4",

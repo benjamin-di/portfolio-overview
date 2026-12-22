@@ -15,6 +15,32 @@ from fhs_market_risk import product_currency
 from .bonds import accrued_interest_per_100, evaluate_bond
 from .schema import AccountSummary, PortfolioBook, PositionValuation
 
+MAX_BALANCE_AGE_DAYS = 31  # monthly statements are normal for cash and credit lines
+MAX_BROKER_AGE_DAYS = 7
+
+
+def _balance_date_finding(
+    account: str, label: str, as_of: date | str, val_date: date, limit: int
+) -> dict[str, Any] | None:
+    """A balance is used as recorded; say so when its date cannot describe the valuation date."""
+    if isinstance(as_of, str):
+        try:
+            as_of = date.fromisoformat(as_of)
+        except ValueError:
+            return {
+                "code": "unreadable_balance_date",
+                "account": account,
+                "message": f"{account}: {label} has an unreadable date ({as_of!r}); it is included unchanged",
+            }
+    age = (val_date - as_of).days
+    if age < 0:
+        code, text = "balance_after_valuation", f"is dated {as_of}, after the {val_date} valuation"
+    elif age > limit:
+        code, text = "stale_balance", f"is {age} days old ({as_of}) at the {val_date} valuation"
+    else:
+        return None
+    return {"code": code, "account": account, "message": f"{account}: {label} {text}; it is included unchanged"}
+
 
 def classify_exposure(
     asset_class: str,
@@ -319,6 +345,9 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             :10
         ]
         acct["dates"].add(snap_date)
+        aged = _balance_date_finding(acct_name, "broker snapshot", snap_date, val_date, MAX_BROKER_AGE_DAYS)
+        if aged:
+            findings.append(aged)
         snap_fx_map = {str(k).upper(): float(v) for k, v in (snap.get("fx") or {}).items()}
         snap_sec_total = 0.0
         snap_cash_total = 0.0
@@ -473,6 +502,11 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         acct["accruals"] += cash_row.accrued_base
         if cash_row.as_of:
             acct["dates"].add(cash_row.as_of.isoformat())
+            aged = _balance_date_finding(
+                cash_row.account, f"{cash_row.ccy} cash", cash_row.as_of, val_date, MAX_BALANCE_AGE_DAYS
+            )
+            if aged and abs(mv_base) > 1.0:
+                findings.append(aged)
         fx_components.append({"ccy": cash_row.ccy, "value": mv_base + cash_row.accrued_base})
         manual_cash_for_risk.append({"account": cash_row.account, "ccy": cash_row.ccy, "mv": mv_base})
 
@@ -487,6 +521,11 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         acct["accruals"] += fac.accrued_base
         if fac.as_of:
             acct["dates"].add(fac.as_of.isoformat())
+            aged = _balance_date_finding(
+                fac.account, f"{fac.ccy} credit balance", fac.as_of, val_date, MAX_BALANCE_AGE_DAYS
+            )
+            if aged and abs(debt_base) > 1.0:
+                findings.append(aged)
         fx_components.append({"ccy": fac.ccy, "value": debt_base + fac.accrued_base})
         facilities_out.append(
             {
