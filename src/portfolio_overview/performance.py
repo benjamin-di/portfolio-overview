@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from datetime import date, timedelta
 from typing import Any
 
@@ -20,49 +21,23 @@ from portfolio_twr import (
     weekday_sessions,
 )
 
-from .schema import Lot, PortfolioBook
-from .valuation import classify_exposure, latest_fx
-
-
-def _series_for_instrument(
-    history: pd.DataFrame,
-    isin: str,
-    ticker: str,
-    ccy: str,
-) -> pd.DataFrame:
-    """Disambiguated price history sorted ascending by Date (unique per Date)."""
-    by_isin = history[history["ISIN"] == isin]
-    sub = pd.DataFrame()
-    if not by_isin.empty and ticker:
-        t_mask = pd.Series(False, index=by_isin.index)
-        if "Ticker" in by_isin.columns:
-            t_mask = t_mask | (by_isin["Ticker"] == ticker)
-        if "Bloomberg" in by_isin.columns:
-            t_mask = t_mask | (by_isin["Bloomberg"] == ticker)
-        if t_mask.any():
-            sub = by_isin[t_mask]
-    if sub.empty and not by_isin.empty and ccy and "Currency" in by_isin.columns:
-        c_sub = by_isin[by_isin["Currency"].astype(str).str.upper() == ccy.upper()]
-        if not c_sub.empty:
-            sub = c_sub
-    if sub.empty:
-        sub = by_isin
-    if sub.empty and ticker and "Ticker" in history.columns:
-        sub = history[history["Ticker"] == ticker]
-    if sub.empty:
-        return pd.DataFrame()
-    return sub.sort_values("Date").drop_duplicates(subset=["Date"], keep="last")
+from .market_data import MarketHistory
+from .schema import Finding, Lot, PortfolioBook, make_finding
+from .valuation import classify_exposure, deduplicate_broker_snapshots
 
 
 def _adjusted_price_map(sub: pd.DataFrame) -> dict[date, float]:
     """Return `{date: split_adjusted_local_close}` from a sorted price frame."""
     if sub.empty:
         return {}
+    dedup = sub.sort_values("Date").drop_duplicates(subset=["Date"], keep="last")
     divisors = (
-        list(cumulative_split_divisors(sub["Date"], sub["Source"])) if "Source" in sub.columns else [1.0] * len(sub)
+        list(cumulative_split_divisors(dedup["Date"], dedup["Source"]))
+        if "Source" in dedup.columns
+        else [1.0] * len(dedup)
     )
     out: dict[date, float] = {}
-    for (_, row), div in zip(sub.iterrows(), divisors, strict=True):
+    for (_, row), div in zip(dedup.iterrows(), divisors, strict=True):
         raw_px = float(row["Close local"])
         if not math.isfinite(raw_px) or raw_px <= 0 or not math.isfinite(div) or div <= 0:
             continue
@@ -74,36 +49,34 @@ def _adjusted_price_map(sub: pd.DataFrame) -> dict[date, float]:
 
 
 def _price_on_or_before(px_map: dict[date, float], sorted_dates: list[date], target: date) -> float | None:
-    lo, hi = 0, len(sorted_dates) - 1
-    ans = -1
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        if sorted_dates[mid] <= target:
-            ans = mid
-            lo = mid + 1
-        else:
-            hi = mid - 1
-    return px_map[sorted_dates[ans]] if ans >= 0 else None
+    idx = bisect_right(sorted_dates, target) - 1
+    return px_map[sorted_dates[idx]] if idx >= 0 else None
+
+
+def _next_weekday(d: date) -> date:
+    cur = d
+    while cur.weekday() >= 5:
+        cur += timedelta(days=1)
+    return cur
 
 
 def _extract_benchmark_returns(
-    history: pd.DataFrame | None,
+    history: MarketHistory | pd.DataFrame | None,
     benchmarks: dict[str, str],
     base_currency: str = "",
-    findings: list[dict[str, Any]] | None = None,
+    findings: list[Finding] | None = None,
 ) -> dict[str, dict[str, float]]:
     """Derive daily simple return maps `{date_iso: ret}` in `base_currency` for each configured benchmark."""
-    if history is None or history.empty or not benchmarks:
+    if history is None or not benchmarks:
         return {}
     base_u = base_currency.upper()
+    hist = history if isinstance(history, MarketHistory) else MarketHistory(history, base_u or "USD")
+    if hist.is_empty:
+        return {}
+
     out: dict[str, dict[str, float]] = {}
     for label, key in benchmarks.items():
-        mask = history["ISIN"] == key
-        if "Ticker" in history.columns:
-            mask = mask | (history["Ticker"] == key)
-        if "Bloomberg" in history.columns:
-            mask = mask | (history["Bloomberg"] == key)
-        sub = history[mask].sort_values("Date").drop_duplicates(subset=["Date"], keep="last")
+        sub = hist.series_for_benchmark(key)
         if len(sub) < 2:
             continue
         divisors = (
@@ -123,7 +96,7 @@ def _extract_benchmark_returns(
             row_ccy = str(row["Currency"]).upper() if "Currency" in sub.columns and pd.notna(row["Currency"]) else ""
             if base_u and row_ccy and row_ccy != base_u:
                 try:
-                    fx_rate, _ = latest_fx(history, row_ccy, base_u, d)
+                    fx_rate, _ = hist.latest_fx(row_ccy, d)
                     px = px * fx_rate
                 except ValueError:
                     missing_fx = True
@@ -133,10 +106,10 @@ def _extract_benchmark_returns(
             prev_px = px
         if missing_fx and findings is not None:
             findings.append(
-                {
-                    "code": "benchmark_fx_missing",
-                    "message": f"Benchmark '{label}' ({key}) had missing FX to {base_u} on some dates",
-                }
+                make_finding(
+                    "benchmark_fx_missing",
+                    f"Benchmark '{label}' ({key}) had missing FX to {base_u} on some dates",
+                )
             )
         if rets:
             out[label] = rets
@@ -147,22 +120,25 @@ def derive_daily_performance(
     book: PortfolioBook,
     anchor_date: date,
     val_date: date,
-    findings: list[dict[str, Any]] | None = None,
+    findings: list[Finding] | None = None,
+    *,
+    history: MarketHistory | None = None,
+    deduplicated_snapshots: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], float | None]:
     """Synthesize daily securities-sleeve TWR rows from `book.lots` + received `book.income` + `market_history`.
 
     Strict invariants:
     - Produces contiguous `weekday_sessions(start, val_date)` so `portfolio_twr.linked_twr` never fails on holidays.
     - Excludes earmarked lots, unpriced lots, and sold lots that pre-date an unadjusted split in `market_history`.
-    - Emits `derived_twr_partial_coverage` when `book.broker_snapshots` is non-empty or any manual lot is excluded.
-    - Includes only `status == "received"` income events matching a covered lot's ISIN.
+    - Emits `derived_twr_partial_coverage` when broker snapshots exist or any manual lot is excluded.
+    - Includes only `status == "received"` income events matching a covered lot's ISIN (rolling weekend receipts forward
+      to the next weekday session `<= val_date`).
     """
-    if book.market_history is None or book.market_history.empty or not book.lots:
-        return [], None
-
     cfg = book.config
     base_ccy = cfg.base_currency.upper()
-    history = book.market_history
+    hist = history if history is not None else MarketHistory(book.market_history, base_ccy)
+    if hist.is_empty or not book.lots:
+        return [], None
 
     eligible: list[Lot] = []
     for lot in book.lots:
@@ -179,7 +155,7 @@ def derive_daily_performance(
     covered: list[dict[str, Any]] = []
     excluded_reasons: list[str] = []
     for lot in eligible:
-        sub = _series_for_instrument(history, lot.isin, lot.ticker, lot.ccy)
+        sub = hist.series_for(lot.isin, lot.ticker, lot.ccy)
         px_map = _adjusted_price_map(sub)
         if len(px_map) < 2:
             excluded_reasons.append(f"{lot.name} ({lot.isin}): insufficient price history")
@@ -203,39 +179,28 @@ def derive_daily_performance(
         return [], 0.0
 
     # Determine the earliest valid weekday session where carried lots have a prior close and FX exists.
-    first_weekday = anchor_date + timedelta(days=1)
-    while first_weekday.weekday() >= 5:
-        first_weekday += timedelta(days=1)
+    first_weekday = _next_weekday(anchor_date + timedelta(days=1))
     if first_weekday > val_date:
         return [], None
 
-    # Ensure every carried lot has a price on or before prior_weekday(start_day).
     start_day = first_weekday
     for entry in covered:
         lot = entry["lot"]
         if lot.cost_date is None or lot.cost_date <= anchor_date:
             first_px_date = entry["dates"][0]
-            next_wd = first_px_date + timedelta(days=1)
-            while next_wd.weekday() >= 5:
-                next_wd += timedelta(days=1)
+            next_wd = _next_weekday(first_px_date + timedelta(days=1))
             if next_wd > start_day:
                 start_day = next_wd
 
-    # Advance start_day if FX for any covered currency begins later.
     all_sessions = list(weekday_sessions(start_day, val_date))
     if len(all_sessions) < 2:
         return [], None
 
-    fx_cache: dict[tuple[str, date], float | None] = {}
-
     def _fx_on(ccy: str, d: date) -> float | None:
-        key = (ccy, d)
-        if key not in fx_cache:
-            try:
-                fx_cache[key] = latest_fx(history, ccy, base_ccy, d)[0]
-            except ValueError:
-                fx_cache[key] = None
-        return fx_cache[key]
+        try:
+            return hist.latest_fx(ccy, d)[0]
+        except ValueError:
+            return None
 
     # Trim leading sessions until prior_weekday has FX for all covered currencies.
     covered_ccys = {entry["lot"].ccy.upper() for entry in covered}
@@ -251,12 +216,16 @@ def derive_daily_performance(
     if len(sessions) < 2:
         return [], None
 
-    # Filter received income strictly to covered lot ISINs.
+    # Filter received income strictly to covered lot ISINs, rolling weekend receipts to the next weekday <= val_date.
     covered_isins = {entry["lot"].isin for entry in covered}
     inc_by_day_isin: dict[tuple[date, str], float] = {}
     for ev in book.income:
-        if ev.status.lower() == "received" and ev.isin and ev.isin in covered_isins:
-            inc_by_day_isin[(ev.date, ev.isin)] = inc_by_day_isin.get((ev.date, ev.isin), 0.0) + float(ev.amount_base)
+        if ev.status.lower() == "received" and ev.isin and ev.isin in covered_isins and ev.date <= val_date:
+            eff_day = _next_weekday(ev.date)
+            if eff_day <= val_date:
+                inc_by_day_isin[(eff_day, ev.isin)] = inc_by_day_isin.get((eff_day, ev.isin), 0.0) + float(
+                    ev.amount_base
+                )
 
     # Seed opening values on prior_weekday(sessions[0]) for carried lots.
     seed_date = prior_weekday(sessions[0])
@@ -292,10 +261,12 @@ def derive_daily_performance(
 
             if idx not in prev_val:
                 # Newly purchased lot entering the sleeve on cost_date (or first priced day).
-                if lot.avg_cost_local > 0:
+                if lot.cost_basis_base is not None and lot.cost_basis_base > 0:
+                    open_base = float(lot.cost_basis_base)
+                elif lot.avg_cost_local > 0:
                     open_base = lot.qty * lot.avg_cost_local * entry["scale"] * fx_d
                 else:
-                    # Without avg_cost_local, seed at close and begin return tracking next session.
+                    # Without cost basis, seed at close and begin return tracking next session.
                     prev_val[idx] = lot.qty * px_d * entry["scale"] * fx_d
                     continue
             else:
@@ -341,22 +312,27 @@ def derive_daily_performance(
             }
         )
 
-    # Coverage calculation and partial-coverage disclosure.
+    # Coverage calculation using deduplicated broker snapshots (prevents multi-date XML inflation).
+    active_snaps = (
+        deduplicated_snapshots
+        if deduplicated_snapshots is not None
+        else deduplicate_broker_snapshots(book.broker_snapshots, val_date)
+    )
     coverage_pct = len(covered) / len(eligible) if eligible else 0.0
-    if book.broker_snapshots:
-        # Broker snapshots are excluded from manual-lot derivation; cap coverage disclosure explicitly.
-        broker_pos_cnt = sum(len(s.get("positions") or []) for s in book.broker_snapshots)
+    if active_snaps:
+        broker_pos_cnt = sum(len(s.get("positions") or []) for s in active_snaps)
         total_cnt = len(eligible) + broker_pos_cnt
         coverage_pct = len(covered) / total_cnt if total_cnt > 0 else 0.0
-    if (excluded_reasons or book.broker_snapshots) and findings is not None:
+    if (excluded_reasons or active_snaps) and findings is not None:
         detail = "; ".join(excluded_reasons[:3])
-        if book.broker_snapshots:
+        if active_snaps:
             detail = "broker snapshot positions excluded from manual-lot sleeve" + (f"; {detail}" if detail else "")
         findings.append(
-            {
-                "code": "derived_twr_partial_coverage",
-                "message": (f"Derived securities-sleeve TWR covers {coverage_pct:.0%} of positions ({detail})"),
-            }
+            make_finding(
+                "derived_twr_partial_coverage",
+                f"Derived securities-sleeve TWR covers {coverage_pct:.0%} of positions ({detail})",
+                severity="info",
+            )
         )
 
     return rows, coverage_pct
@@ -368,16 +344,27 @@ def evaluate_performance(
     anchor_date: date,
     val_date: date,
     *,
-    findings: list[dict[str, Any]] | None = None,
+    history: MarketHistory | None = None,
+    deduplicated_snapshots: list[dict[str, Any]] | None = None,
+    findings: list[Finding] | None = None,
 ) -> dict[str, Any]:
     cfg = book.config
     base_ccy = cfg.base_currency.upper()
+    hist = history if history is not None else MarketHistory(book.market_history, base_ccy)
+
     if book.daily_performance:
         sorted_perf = sorted(book.daily_performance, key=lambda r: str(r["date"]))
         series_source = "provided"
         coverage_pct: float | None = 1.0
     else:
-        sorted_perf, coverage_pct = derive_daily_performance(book, anchor_date, val_date, findings=findings)
+        sorted_perf, coverage_pct = derive_daily_performance(
+            book,
+            anchor_date,
+            val_date,
+            findings=findings,
+            history=hist,
+            deduplicated_snapshots=deduplicated_snapshots,
+        )
         series_source = "derived_manual_securities_sleeve" if sorted_perf else "none"
 
     out: dict[str, Any] = {
@@ -397,9 +384,7 @@ def evaluate_performance(
         except PerformanceUnavailable as exc:
             out["period_twr"] = {"twr": None, "reason": str(exc)}
 
-        bench_series = dict(
-            _extract_benchmark_returns(book.market_history, cfg.benchmarks, base_currency=base_ccy, findings=findings)
-        )
+        bench_series = dict(_extract_benchmark_returns(hist, cfg.benchmarks, base_currency=base_ccy, findings=findings))
         bench_series.update(book.benchmark_returns)
         if bench_series:
             out["benchmarks"] = {
@@ -421,7 +406,6 @@ def evaluate_performance(
         mwr_annual, mwr_period = period_mwr(cfg.opening_nav, nav, anchor_date, val_date, ext_flows)
         out["mwr"] = {"period": mwr_period, "annual_xirr": mwr_annual}
 
-        # Optional reconciled Modified Dietz when expected_period_pnl is also supplied.
         if cfg.expected_period_pnl is not None:
             try:
                 out["modified_dietz"] = modified_dietz(

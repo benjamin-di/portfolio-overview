@@ -4,11 +4,41 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import date
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import pandas as pd
 
 SCHEMA_VERSION = 1
+
+FindingSeverity = Literal["info", "warning", "error"]
+
+
+class Finding(TypedDict, total=False):
+    code: str
+    severity: FindingSeverity
+    message: str
+    account: str
+    isin: str
+    source: str
+
+
+def make_finding(
+    code: str,
+    message: str,
+    *,
+    severity: FindingSeverity = "warning",
+    account: str | None = None,
+    isin: str | None = None,
+    source: str | None = None,
+) -> Finding:
+    out: Finding = {"code": code, "severity": severity, "message": message}
+    if account:
+        out["account"] = account
+    if isin:
+        out["isin"] = isin
+    if source:
+        out["source"] = source
+    return out
 
 
 @dataclass(frozen=True)
@@ -46,6 +76,7 @@ class Lot:
     avg_cost_local: float = 0.0
     cost_basis_base: float | None = None
     sell_price_local: float | None = None
+    # Fetch-only price scaling divisor (applied by `portfolio-overview fetch`, never re-applied in `evaluate`).
     price_divisor: float = 1.0
     country: str = "Unclassified"
     sector: str = "Unclassified"
@@ -142,6 +173,7 @@ class PositionValuation:
     source: str = "manual"
     bond_yield: dict[str, Any] | None = None
     notional_base: float | None = None
+    ticker: str = ""
 
 
 @dataclass(frozen=True)
@@ -154,6 +186,26 @@ class AccountSummary:
     nav_base: float
     weight: float | None
     accounting_dates: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ValuationResult:
+    """Internal typed handoff from `valuation.evaluate_balances` to downstream stages."""
+
+    nav: float
+    gross_assets: float
+    total_debt: float
+    accounts: list[AccountSummary]
+    positions: list[PositionValuation]
+    allocation_by_exposure: dict[str, float]
+    allocation_by_theme: dict[str, float]
+    allocation_by_nav: dict[str, float]
+    fx_components: list[dict[str, Any]]
+    bond_summary_rows: list[dict[str, Any]]
+    facilities: list[dict[str, Any]]
+    cash_for_risk: list[dict[str, Any]]
+    deduplicated_snapshots: list[dict[str, Any]]
+    findings: list[Finding]
 
 
 @dataclass
@@ -174,7 +226,7 @@ class PortfolioReport:
     bond_analytics: dict[str, Any] | None
     performance: dict[str, Any]
     credit_facilities: list[dict[str, Any]]
-    findings: list[dict[str, Any]] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
     allocation_by_nav: dict[str, float] = field(default_factory=dict)
     concentration: dict[str, Any] | None = None
     income_summary: dict[str, Any] | None = None

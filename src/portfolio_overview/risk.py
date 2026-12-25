@@ -9,55 +9,18 @@ import pandas as pd
 from fhs_market_risk import build_market_risk
 from fhs_market_risk import sensitivity as fx_sensitivity
 
-from .schema import PortfolioConfig, PositionValuation
+from .market_data import MarketHistory
+from .schema import Finding, PortfolioConfig, PositionValuation, make_finding
 
 
 def resolve_bloomberg(history: pd.DataFrame, isin: str, ticker: str = "", ccy: str = "") -> str:
     """Resolve `Bloomberg` column matching `isin` (disambiguated by `ticker` and `ccy`)."""
-    if "Bloomberg" not in history.columns or "ISIN" not in history.columns:
-        return ticker
-    sub = history[history["ISIN"] == isin]
-    if sub.empty:
-        return ticker
-    if ticker and "Ticker" in sub.columns:
-        by_t = sub[sub["Ticker"] == ticker]
-        if not by_t.empty:
-            sub = by_t
-    if ccy and "Currency" in sub.columns:
-        by_c = sub[sub["Currency"].astype(str).str.upper() == ccy.upper()]
-        if not by_c.empty:
-            sub = by_c
-    vals = sub["Bloomberg"].dropna().astype(str).tolist()
-    return vals[-1] if vals else ticker
+    return MarketHistory(history, "USD").bloomberg_for(isin, ticker, ccy)
 
 
 def normalize_history_for_risk(history: pd.DataFrame, base_currency: str) -> pd.DataFrame:
     """Ensure `fhs-market-risk` sees `{base_currency}{ccy}=X` FX rows even when callers supply inverse pairs."""
-    if "ISIN" not in history.columns or "Close local" not in history.columns:
-        return history
-    existing_tickers = set(history["Ticker"].dropna().astype(str)) if "Ticker" in history.columns else set()
-    extra_rows: list[pd.DataFrame] = []
-    fx_mask = history["ISIN"].astype(str).str.startswith("FX:")
-    for fx_isin, grp in history[fx_mask].groupby("ISIN"):
-        pair = str(fx_isin)[3:]
-        if "/" not in pair:
-            continue
-        lhs, rhs = pair.split("/", 1)
-        if rhs == base_currency and lhs != base_currency:
-            target_ticker = f"{base_currency}{lhs}=X"
-            if target_ticker not in existing_tickers:
-                inv = grp.copy()
-                vals = pd.to_numeric(inv["Close local"], errors="coerce")
-                inv["Close local"] = 1.0 / vals
-                inv["Ticker"] = target_ticker
-                inv["ISIN"] = f"FX:{base_currency}/{lhs}"
-                if "Bloomberg" in inv.columns:
-                    inv["Bloomberg"] = f"{base_currency}{lhs}"
-                extra_rows.append(inv)
-                existing_tickers.add(target_ticker)
-    if not extra_rows:
-        return history
-    return pd.concat([history, *extra_rows], ignore_index=True)
+    return MarketHistory(history, base_currency).to_risk_dataframe()
 
 
 def evaluate_risk(
@@ -66,11 +29,10 @@ def evaluate_risk(
     facilities: list[dict[str, Any]],
     fx_components: list[dict[str, Any]],
     nav: float,
-    history: pd.DataFrame | None,
+    history: MarketHistory | pd.DataFrame | None,
     val_date: date,
     cfg: PortfolioConfig,
-    lot_tickers: dict[tuple[str, str, str], str],
-    findings: list[dict[str, Any]],
+    findings: list[Finding],
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     base_ccy = cfg.base_currency.upper()
     ccy_sens = (
@@ -85,17 +47,16 @@ def evaluate_risk(
         else None
     )
 
+    hist = history if isinstance(history, MarketHistory) else MarketHistory(history, base_ccy)
     risk_out: dict[str, Any] | None = None
-    if history is not None and not history.empty and nav > 0:
+    if not hist.is_empty and nav > 0:
         try:
-            hist_for_risk = normalize_history_for_risk(history, base_ccy)
+            hist_for_risk = hist.to_risk_dataframe()
             risk_positions = [
                 {
                     "account": p.account,
                     "isin": p.isin,
-                    "bloomberg": resolve_bloomberg(
-                        hist_for_risk, p.isin, lot_tickers.get((p.account, p.isin, p.ccy), ""), p.ccy
-                    ),
+                    "bloomberg": hist.bloomberg_for(p.isin, p.ticker, p.ccy),
                     "name": p.name,
                     "ccy": p.ccy,
                     "asset_class": p.asset_class,
@@ -117,5 +78,5 @@ def evaluate_risk(
                 base_currency=base_ccy,
             )
         except Exception as exc:
-            findings.append({"code": "market_risk_unavailable", "message": str(exc)})
+            findings.append(make_finding("market_risk_unavailable", str(exc)))
     return ccy_sens, risk_out

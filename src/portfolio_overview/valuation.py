@@ -1,8 +1,7 @@
-"""Valuation, FX conversion, listing disambiguation, lot aggregation, and eod-market-data hygiene."""
+"""Valuation, FX conversion, lot aggregation, broker snapshot reconciliation, and market-data hygiene."""
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -13,25 +12,24 @@ from eod_market_data import splits as market_splits
 from fhs_market_risk import product_currency
 
 from .bonds import accrued_interest_per_100, evaluate_bond
-from .schema import AccountSummary, PortfolioBook, PositionValuation
+from .market_data import MarketHistory
+from .schema import AccountSummary, Finding, PortfolioBook, PositionValuation, ValuationResult, make_finding
 
 MAX_BALANCE_AGE_DAYS = 31  # monthly statements are normal for cash and credit lines
 MAX_BROKER_AGE_DAYS = 7
 
 
-def _balance_date_finding(
-    account: str, label: str, as_of: date | str, val_date: date, limit: int
-) -> dict[str, Any] | None:
+def _balance_date_finding(account: str, label: str, as_of: date | str, val_date: date, limit: int) -> Finding | None:
     """A balance is used as recorded; say so when its date cannot describe the valuation date."""
     if isinstance(as_of, str):
         try:
             as_of = date.fromisoformat(as_of)
         except ValueError:
-            return {
-                "code": "unreadable_balance_date",
-                "account": account,
-                "message": f"{account}: {label} has an unreadable date ({as_of!r}); it is included unchanged",
-            }
+            return make_finding(
+                "unreadable_balance_date",
+                f"{account}: {label} has an unreadable date ({as_of!r}); it is included unchanged",
+                account=account,
+            )
     age = (val_date - as_of).days
     if age < 0:
         code, text = "balance_after_valuation", f"is dated {as_of}, after the {val_date} valuation"
@@ -39,7 +37,7 @@ def _balance_date_finding(
         code, text = "stale_balance", f"is {age} days old ({as_of}) at the {val_date} valuation"
     else:
         return None
-    return {"code": code, "account": account, "message": f"{account}: {label} {text}; it is included unchanged"}
+    return make_finding(code, f"{account}: {label} {text}; it is included unchanged", account=account)
 
 
 def classify_exposure(
@@ -66,35 +64,7 @@ def classify_exposure(
 
 def latest_fx(history: pd.DataFrame | None, ccy: str, base_currency: str, as_of: date) -> tuple[float, str | None]:
     """Return `(base_per_unit, obs_date)` supporting both `FX:CCY/BASE` and `eod-market-data` `BASECCY=X`."""
-    if ccy == base_currency:
-        return 1.0, as_of.isoformat()
-    if history is None or history.empty:
-        raise ValueError(f"Missing FX rate for {ccy}/{base_currency} on or before {as_of}")
-    upto = history[history["Date"] <= as_of]
-
-    # 1. Direct base-per-unit pairs: ISIN == "FX:CCY/BASE" or Ticker == "CCYBASE=X"
-    direct_mask = upto["ISIN"] == f"FX:{ccy}/{base_currency}"
-    if "Ticker" in upto.columns:
-        direct_mask = direct_mask | (upto["Ticker"] == f"{ccy}{base_currency}=X")
-    sub = upto[direct_mask].sort_values("Date")
-    if not sub.empty:
-        row = sub.iloc[-1]
-        val = float(row["Close local"])
-        if math.isfinite(val) and val > 0:
-            return val, str(row["Date"])
-
-    # 2. Inverse unit-per-base pairs: ISIN == "FX:BASE/CCY" or Ticker == "BASECCY=X" (eod-market-data native)
-    inv_mask = upto["ISIN"] == f"FX:{base_currency}/{ccy}"
-    if "Ticker" in upto.columns:
-        inv_mask = inv_mask | (upto["Ticker"] == f"{base_currency}{ccy}=X")
-    sub_inv = upto[inv_mask].sort_values("Date")
-    if not sub_inv.empty:
-        row = sub_inv.iloc[-1]
-        val = float(row["Close local"])
-        if math.isfinite(val) and val > 0:
-            return 1.0 / val, str(row["Date"])
-
-    raise ValueError(f"Missing FX rate for {ccy}/{base_currency} on or before {as_of}")
+    return MarketHistory(history, base_currency).latest_fx(ccy, as_of)
 
 
 def latest_price(
@@ -105,66 +75,100 @@ def latest_price(
     as_of: date,
 ) -> tuple[float | None, str | None, pd.DataFrame]:
     """Listing-disambiguated price lookup: `(ISIN, Ticker/Bloomberg)` -> `(ISIN, Currency)` -> `ISIN`."""
-    empty = pd.DataFrame()
-    if history is None or history.empty:
-        return None, None, empty
-    upto = history[history["Date"] <= as_of]
-    by_isin = upto[upto["ISIN"] == isin]
-
-    sub = empty
-    if not by_isin.empty and ticker:
-        t_mask = pd.Series(False, index=by_isin.index)
-        if "Ticker" in by_isin.columns:
-            t_mask = t_mask | (by_isin["Ticker"] == ticker)
-        if "Bloomberg" in by_isin.columns:
-            t_mask = t_mask | (by_isin["Bloomberg"] == ticker)
-        if t_mask.any():
-            sub = by_isin[t_mask]
-    if sub.empty and not by_isin.empty and ccy and "Currency" in by_isin.columns:
-        c_sub = by_isin[by_isin["Currency"].astype(str).str.upper() == ccy.upper()]
-        if not c_sub.empty:
-            sub = c_sub
-    if sub.empty:
-        sub = by_isin
-    if sub.empty and ticker and "Ticker" in upto.columns:
-        sub = upto[upto["Ticker"] == ticker]
-    if sub.empty:
-        return None, None, empty
-
-    sub = sub.sort_values("Date")
-    row = sub.iloc[-1]
-    val = float(row["Close local"])
-    return (val if math.isfinite(val) else None), str(row["Date"]), sub
+    return MarketHistory(history, "USD").latest_price(isin, ticker, ccy, as_of)
 
 
-def _deduplicate_broker_snapshots(snapshots: list[dict[str, Any]], val_date: date) -> list[dict[str, Any]]:
-    """Keep only the latest snapshot on or before `val_date` per broker account (prevents double-counting)."""
-    best: dict[str, tuple[tuple[str, str], dict[str, Any]]] = {}
+def deduplicate_broker_snapshots(
+    snapshots: list[dict[str, Any]],
+    val_date: date,
+    findings: list[Finding] | None = None,
+) -> list[dict[str, Any]]:
+    """Keep the latest valid snapshot `<= val_date` per broker account without dropping unreadable/future accounts."""
+    by_acct: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for snap in snapshots:
         acct = str(snap.get("account_name") or snap.get("account") or "Broker")
-        raw_d = str(snap.get("end") or snap.get("to_date") or snap.get("accounting_date") or val_date.isoformat())[:10]
-        if raw_d > val_date.isoformat():
-            continue
-        rank = (raw_d, str(snap.get("generated_at") or ""))
-        if acct not in best or rank >= best[acct][0]:
-            best[acct] = (rank, snap)
-    return [entry[1] for entry in best.values()]
+        by_acct[acct].append(snap)
+
+    selected: list[dict[str, Any]] = []
+    for acct, acct_snaps in by_acct.items():
+        valid_le: list[tuple[tuple[date, str], dict[str, Any]]] = []
+        valid_gt: list[tuple[tuple[date, str], dict[str, Any]]] = []
+        unreadable: list[dict[str, Any]] = []
+        for snap in acct_snaps:
+            raw_d = str(snap.get("end") or snap.get("to_date") or snap.get("accounting_date") or val_date.isoformat())[
+                :10
+            ]
+            gen = str(snap.get("generated_at") or "")
+            try:
+                parsed = date.fromisoformat(raw_d)
+            except ValueError:
+                unreadable.append(snap)
+                continue
+            if parsed <= val_date:
+                valid_le.append(((parsed, gen), snap))
+            else:
+                valid_gt.append(((parsed, gen), snap))
+
+        if valid_le:
+            selected.append(max(valid_le, key=lambda item: item[0])[1])
+        elif unreadable:
+            selected.append(unreadable[-1])
+        elif valid_gt and findings is not None:
+            earliest_future = min(valid_gt, key=lambda item: item[0])[0][0]
+            findings.append(
+                make_finding(
+                    "broker_snapshot_after_valuation",
+                    f"{acct}: only broker snapshots dated after {val_date} (earliest {earliest_future}) exist; "
+                    "account excluded from historical valuation",
+                    account=acct,
+                    source="broker_snapshot",
+                )
+            )
+    return selected
 
 
-def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
-    """Value aggregated manual lots, deduplicated broker snapshots, cash, facilities, and income."""
+def _bond_summary_row(
+    *,
+    name: str,
+    isin: str,
+    ccy: str,
+    nominal_local: float,
+    nominal_base: float,
+    bond_yield: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "isin": isin,
+        "ccy": ccy,
+        "nominal": nominal_local,
+        "nominal_base": nominal_base,
+        "clean": float(bond_yield["clean"]),
+        "dirty": float(bond_yield["dirty"]),
+        "current_yield": float(bond_yield["current_yield"]) * 100.0,
+        "ytc": float(bond_yield["ytc"]) * 100.0,
+        "yrs_to_call": float(bond_yield["years_to_call"]),
+        "modified_duration": float(bond_yield["modified_duration"]),
+        **(
+            {"ytp": float(bond_yield["ytp"]) * 100.0, "ytw": float(bond_yield["ytw"]) * 100.0}
+            if bond_yield.get("ytp") is not None
+            else {}
+        ),
+    }
+
+
+def _value_manual_lots(
+    book: PortfolioBook,
+    val_date: date,
+    history: MarketHistory,
+    accounts_map: dict[str, dict[str, Any]],
+    fx_components: list[dict[str, Any]],
+    bond_summary_rows: list[dict[str, Any]],
+    positions: list[PositionValuation],
+    findings: list[Finding],
+) -> None:
     cfg = book.config
     base_ccy = cfg.base_currency.upper()
-    findings: list[dict[str, Any]] = []
-    accounts_map: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"securities": 0.0, "cash": 0.0, "accruals": 0.0, "debt": 0.0, "dates": set()}
-    )
-    fx_components: list[dict[str, Any]] = []
-    bond_summary_rows: list[dict[str, Any]] = []
-    positions: list[PositionValuation] = []
-    lot_tickers: dict[tuple[str, str, str], str] = {}
 
-    # 1. Aggregate active manual lots by (account, isin, ccy, earmarked) to avoid duplicate rows or flag loss.
     grouped_lots: dict[tuple[str, str, str, bool], list[Any]] = defaultdict(list)
     for lot in book.lots:
         if lot.sold_date is not None and lot.sold_date <= val_date:
@@ -179,19 +183,18 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         first = lots[0]
         total_qty = sum(item.qty for item in lots)
         ticker = next((item.ticker for item in lots if item.ticker), "")
-        lot_tickers[(acct_name, isin, ccy)] = ticker
-        px, px_date, series_df = latest_price(book.market_history, isin, ticker, ccy, val_date)
+        px, px_date, series_df = history.latest_price(isin, ticker, ccy, val_date)
 
         # Check eod-market-data split & calendar hygiene on observed series.
         if not series_df.empty and px_date:
             if "Source" in series_df.columns and market_splits.has_unadjusted_split(series_df["Source"]):
                 findings.append(
-                    {
-                        "code": "unadjusted_split",
-                        "account": acct_name,
-                        "isin": isin,
-                        "message": f"Unadjusted split event detected in price series for {first.name} ({isin})",
-                    }
+                    make_finding(
+                        "unadjusted_split",
+                        f"Unadjusted split event detected in price series for {first.name} ({isin})",
+                        account=acct_name,
+                        isin=isin,
+                    )
                 )
             if ticker:
                 src = str(series_df.iloc[-1]["Source"]) if "Source" in series_df.columns else ""
@@ -203,17 +206,14 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                     )
                     if expected is not None and date.fromisoformat(px_date) < expected:
                         findings.append(
-                            {
-                                "code": "stale_market_price",
-                                "account": acct_name,
-                                "isin": isin,
-                                "message": (
-                                    f"Stale mark for {first.name} ({ticker}): observed {px_date}, expected {expected}"
-                                ),
-                            }
+                            make_finding(
+                                "stale_market_price",
+                                f"Stale mark for {first.name} ({ticker}): observed {px_date}, expected {expected}",
+                                account=acct_name,
+                                isin=isin,
+                            )
                         )
                 except (KeyError, ValueError):
-                    # Unmapped synthetic or private exchange calendars do not trigger staleness findings.
                     expected = None
 
         if px is None:
@@ -224,15 +224,15 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             )
             px = weighted_cost
             findings.append(
-                {
-                    "code": "missing_market_price",
-                    "account": acct_name,
-                    "isin": isin,
-                    "message": f"No market price for {first.name} ({isin}) on or before {val_date}; using cost mark",
-                }
+                make_finding(
+                    "missing_market_price",
+                    f"No market price for {first.name} ({isin}) on or before {val_date}; using cost mark",
+                    account=acct_name,
+                    isin=isin,
+                )
             )
 
-        fx_rate, _ = latest_fx(book.market_history, ccy, base_ccy, val_date)
+        fx_rate, _ = history.latest_fx(ccy, val_date)
         scale = 0.01 if first.is_bond else 1.0
         mv_local = total_qty * px * scale
         mv_base = mv_local * fx_rate
@@ -252,22 +252,14 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             accrued_base = total_qty * (acc_per_100 / 100.0) * fx_rate
             if bond_yield.get("ytc") is not None:
                 bond_summary_rows.append(
-                    {
-                        "name": first.name,
-                        "isin": isin,
-                        "nominal": total_qty,
-                        "clean": float(bond_yield["clean"]),
-                        "dirty": float(bond_yield["dirty"]),
-                        "current_yield": float(bond_yield["current_yield"]) * 100.0,
-                        "ytc": float(bond_yield["ytc"]) * 100.0,
-                        "yrs_to_call": float(bond_yield["years_to_call"]),
-                        "modified_duration": float(bond_yield["modified_duration"]),
-                        **(
-                            {"ytp": float(bond_yield["ytp"]) * 100.0, "ytw": float(bond_yield["ytw"]) * 100.0}
-                            if bond_yield.get("ytp") is not None
-                            else {}
-                        ),
-                    }
+                    _bond_summary_row(
+                        name=first.name,
+                        isin=isin,
+                        ccy=ccy,
+                        nominal_local=total_qty,
+                        nominal_base=total_qty * fx_rate,
+                        bond_yield=bond_yield,
+                    )
                 )
 
         cost_parts = [
@@ -278,15 +270,14 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         ]
         if ccy != base_ccy and any(item.cost_basis_base is None and item.avg_cost_local > 0 for item in lots):
             findings.append(
-                {
-                    "code": "cost_basis_fx_approximated",
-                    "account": acct_name,
-                    "isin": isin,
-                    "message": (
-                        f"Cost basis for {first.name} ({isin}) translated from {ccy} at valuation-date FX; "
-                        "historical FX gain/loss is not separated"
-                    ),
-                }
+                make_finding(
+                    "cost_basis_fx_approximated",
+                    f"Cost basis for {first.name} ({isin}) translated from {ccy} at valuation-date FX; "
+                    "historical FX gain/loss is not separated",
+                    severity="info",
+                    account=acct_name,
+                    isin=isin,
+                )
             )
         cost_base = sum(c for c in cost_parts if c is not None) if all(c is not None for c in cost_parts) else None
         unrealized = (mv_base - cost_base) if cost_base is not None else None
@@ -325,6 +316,7 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                 theme=theme,
                 source="manual",
                 bond_yield=bond_yield,
+                ticker=ticker,
             )
         )
         acct = accounts_map[acct_name]
@@ -336,9 +328,23 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         if abs(accrued_base) > 1e-9:
             fx_components.append({"ccy": ccy, "value": accrued_base})
 
-    # 2. Deduplicated broker snapshots (latest <= val_date per account).
+
+def _value_broker_snapshots(
+    book: PortfolioBook,
+    val_date: date,
+    history: MarketHistory,
+    deduped_snapshots: list[dict[str, Any]],
+    accounts_map: dict[str, dict[str, Any]],
+    fx_components: list[dict[str, Any]],
+    bond_summary_rows: list[dict[str, Any]],
+    positions: list[PositionValuation],
+    findings: list[Finding],
+) -> list[dict[str, Any]]:
+    cfg = book.config
+    base_ccy = cfg.base_currency.upper()
     broker_cash_for_risk: list[dict[str, Any]] = []
-    for snap in _deduplicate_broker_snapshots(book.broker_snapshots, val_date):
+
+    for snap in deduped_snapshots:
         acct_name = str(snap.get("account_name") or snap.get("account") or "Broker")
         acct = accounts_map[acct_name]
         snap_date = str(snap.get("end") or snap.get("to_date") or snap.get("accounting_date") or val_date.isoformat())[
@@ -358,7 +364,7 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                 return 1.0
             if c in _fx_map:
                 return _fx_map[c]
-            return latest_fx(book.market_history, c, base_ccy, val_date)[0]
+            return history.latest_fx(c, val_date)[0]
 
         for bp in snap.get("positions") or []:
             qty = float(bp.get("qty", 0.0))
@@ -388,6 +394,32 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             exp_cls = classify_exposure(asset_cls, isin, name, "", cfg.exposure_overrides)
             cost_base = float(bp["cost"]) * fx_rate if bp.get("cost") is not None else None
             unrealized = (mv_base - cost_base) if (cost_base is not None and asset_cls != "Future") else None
+            price_local = float(bp["price"]) if bp.get("price") is not None else None
+
+            bond_yield: dict[str, Any] | None = None
+            if asset_cls == "Bond" and isin in book.bond_terms and price_local is not None and price_local > 0:
+                try:
+                    b_date = date.fromisoformat(snap_date)
+                except ValueError:
+                    b_date = val_date
+                bond_yield = evaluate_bond(
+                    book.bond_terms[isin],
+                    price_local,
+                    b_date,
+                    reset_swap_rate=cfg.reset_swap_rates.get(isin),
+                )
+                if bond_yield.get("ytc") is not None:
+                    bond_summary_rows.append(
+                        _bond_summary_row(
+                            name=name,
+                            isin=isin,
+                            ccy=ccy,
+                            nominal_local=qty,
+                            nominal_base=qty * fx_rate,
+                            bond_yield=bond_yield,
+                        )
+                    )
+
             positions.append(
                 PositionValuation(
                     account=acct_name,
@@ -398,7 +430,7 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                     asset_class=asset_cls,
                     exposure_class=exp_cls,
                     qty=qty,
-                    price_local=float(bp["price"]) if bp.get("price") is not None else None,
+                    price_local=price_local,
                     price_date=snap_date,
                     fx_base_per_unit=fx_rate,
                     mv_local=mv_local,
@@ -409,7 +441,9 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                     is_bond=asset_cls == "Bond",
                     theme=cfg.themes.get(isin, "Unclassified"),
                     source="broker_snapshot",
+                    bond_yield=bond_yield,
                     notional_base=notional_base,
+                    ticker=str(bp.get("symbol") or ""),
                 )
             )
             acct["securities"] += mv_base
@@ -461,19 +495,17 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
                     snap_accruals_total += amt_base
                     fx_components.append({"ccy": ccy_u, "value": amt_base})
 
-        # Forward broker parser/control issues into report findings.
         for issue in snap.get("issues") or []:
             if isinstance(issue, dict):
                 findings.append(
-                    {
-                        "code": str(issue.get("code") or "broker_issue"),
-                        "account": acct_name,
-                        "source": "broker_snapshot",
-                        "message": str(issue.get("message") or issue),
-                    }
+                    make_finding(
+                        str(issue.get("code") or "broker_issue"),
+                        str(issue.get("message") or issue),
+                        account=acct_name,
+                        source="broker_snapshot",
+                    )
                 )
 
-        # Reconcile computed snapshot NAV against broker-reported nav.total when present.
         snap_nav = snap.get("nav")
         if isinstance(snap_nav, dict) and snap_nav.get("total") is not None:
             reported_total = float(snap_nav["total"])
@@ -481,21 +513,31 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             diff = computed_total - reported_total
             if abs(diff) > 1.0:
                 findings.append(
-                    {
-                        "code": "broker_nav_mismatch",
-                        "account": acct_name,
-                        "source": "broker_snapshot",
-                        "message": (
-                            f"Computed {acct_name} NAV ({computed_total:,.2f} {base_ccy}) differs from "
-                            f"broker reported total ({reported_total:,.2f} {base_ccy}) by {diff:+,.2f}"
-                        ),
-                    }
+                    make_finding(
+                        "broker_nav_mismatch",
+                        f"Computed {acct_name} NAV ({computed_total:,.2f} {base_ccy}) differs from "
+                        f"broker reported total ({reported_total:,.2f} {base_ccy}) by {diff:+,.2f}",
+                        severity="error",
+                        account=acct_name,
+                        source="broker_snapshot",
+                    )
                 )
 
-    # 3. Manual cash balances.
+    return broker_cash_for_risk
+
+
+def _value_cash_facilities_and_income(
+    book: PortfolioBook,
+    val_date: date,
+    history: MarketHistory,
+    accounts_map: dict[str, dict[str, Any]],
+    fx_components: list[dict[str, Any]],
+    findings: list[Finding],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    base_ccy = book.config.base_currency.upper()
     manual_cash_for_risk: list[dict[str, Any]] = []
     for cash_row in book.cash:
-        fx_rate, _ = latest_fx(book.market_history, cash_row.ccy, base_ccy, val_date)
+        fx_rate, _ = history.latest_fx(cash_row.ccy, val_date)
         mv_base = cash_row.balance_local * fx_rate
         acct = accounts_map[cash_row.account]
         acct["cash"] += mv_base
@@ -510,10 +552,9 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         fx_components.append({"ccy": cash_row.ccy, "value": mv_base + cash_row.accrued_base})
         manual_cash_for_risk.append({"account": cash_row.account, "ccy": cash_row.ccy, "mv": mv_base})
 
-    # 4. Credit facilities (0, 1, or N).
     facilities_out: list[dict[str, Any]] = []
     for fac in book.credit_facilities:
-        fx_rate, _ = latest_fx(book.market_history, fac.ccy, base_ccy, val_date)
+        fx_rate, _ = history.latest_fx(fac.ccy, val_date)
         signed_local = -abs(fac.principal_local)
         debt_base = signed_local * fx_rate
         acct = accounts_map[fac.account]
@@ -541,14 +582,19 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
             }
         )
 
-    # 5. Accrued/receivable income claims on or before val_date.
     for inc in book.income:
         if inc.date <= val_date and inc.status.lower() in ("accrued", "receivable"):
             acct = accounts_map[inc.account]
             acct["accruals"] += inc.amount_base
             fx_components.append({"ccy": (inc.ccy or base_ccy).upper(), "value": inc.amount_base})
 
-    # 6. Account roll-up.
+    return manual_cash_for_risk, facilities_out
+
+
+def _rollup_accounts(
+    accounts_map: dict[str, dict[str, Any]],
+    positions: list[PositionValuation],
+) -> tuple[float, float, float, list[AccountSummary], dict[str, float], dict[str, float], dict[str, float]]:
     nav = 0.0
     gross_assets = 0.0
     total_debt = 0.0
@@ -590,7 +636,6 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
         alloc_exposure[p.exposure_class] += p.mv_base
         alloc_theme[p.theme] += p.mv_base
 
-    # 100%-NAV allocation including net cash, accruals, and debt so weights reconcile to 100% NAV.
     alloc_nav: dict[str, float] = dict(sorted(alloc_exposure.items(), key=lambda kv: -kv[1]))
     total_cash = sum(a.cash_base for a in accounts)
     total_accruals = sum(a.accruals_base for a in accounts)
@@ -602,19 +647,57 @@ def evaluate_balances(book: PortfolioBook, val_date: date) -> dict[str, Any]:
     if abs(total_debt_fac) > 1e-6:
         alloc_nav["Debt"] = total_debt_fac
 
-    return {
-        "nav": nav,
-        "gross_assets": gross_assets,
-        "total_debt": total_debt,
-        "accounts": accounts,
-        "positions": positions,
-        "allocation_by_exposure": dict(sorted(alloc_exposure.items(), key=lambda kv: -kv[1])),
-        "allocation_by_theme": dict(sorted(alloc_theme.items(), key=lambda kv: -kv[1])),
-        "allocation_by_nav": alloc_nav,
-        "fx_components": fx_components,
-        "bond_summary_rows": bond_summary_rows,
-        "facilities": facilities_out,
-        "cash_for_risk": manual_cash_for_risk + broker_cash_for_risk,
-        "lot_tickers": lot_tickers,
-        "findings": findings,
-    }
+    return (
+        nav,
+        gross_assets,
+        total_debt,
+        accounts,
+        dict(sorted(alloc_exposure.items(), key=lambda kv: -kv[1])),
+        dict(sorted(alloc_theme.items(), key=lambda kv: -kv[1])),
+        alloc_nav,
+    )
+
+
+def evaluate_balances(
+    book: PortfolioBook,
+    val_date: date,
+    history: MarketHistory | None = None,
+) -> ValuationResult:
+    """Value aggregated manual lots, deduplicated broker snapshots, cash, facilities, and income."""
+    hist = history if history is not None else MarketHistory(book.market_history, book.config.base_currency)
+    findings: list[Finding] = []
+    accounts_map: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"securities": 0.0, "cash": 0.0, "accruals": 0.0, "debt": 0.0, "dates": set()}
+    )
+    fx_components: list[dict[str, Any]] = []
+    bond_summary_rows: list[dict[str, Any]] = []
+    positions: list[PositionValuation] = []
+
+    _value_manual_lots(book, val_date, hist, accounts_map, fx_components, bond_summary_rows, positions, findings)
+    deduped_snapshots = deduplicate_broker_snapshots(book.broker_snapshots, val_date, findings=findings)
+    broker_cash_for_risk = _value_broker_snapshots(
+        book, val_date, hist, deduped_snapshots, accounts_map, fx_components, bond_summary_rows, positions, findings
+    )
+    manual_cash_for_risk, facilities_out = _value_cash_facilities_and_income(
+        book, val_date, hist, accounts_map, fx_components, findings
+    )
+    nav, gross_assets, total_debt, accounts, alloc_exposure, alloc_theme, alloc_nav = _rollup_accounts(
+        accounts_map, positions
+    )
+
+    return ValuationResult(
+        nav=nav,
+        gross_assets=gross_assets,
+        total_debt=total_debt,
+        accounts=accounts,
+        positions=positions,
+        allocation_by_exposure=alloc_exposure,
+        allocation_by_theme=alloc_theme,
+        allocation_by_nav=alloc_nav,
+        fx_components=fx_components,
+        bond_summary_rows=bond_summary_rows,
+        facilities=facilities_out,
+        cash_for_risk=manual_cash_for_risk + broker_cash_for_risk,
+        deduplicated_snapshots=deduped_snapshots,
+        findings=findings,
+    )

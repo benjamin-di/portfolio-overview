@@ -105,11 +105,31 @@ def evaluate_bond(
 
 
 def summarize_bonds(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """Summarize callable bonds using base-currency face values (`nominal_base`) for multi-currency correctness."""
     if not rows:
         return None
+    items = [dict(r) for r in rows]
+    weighted_rows = [{**r, "nominal": float(r.get("nominal_base", r["nominal"]))} for r in items]
+
     try:
         from callable_bond_analytics import portfolio_yield_summary
 
-        return {"summary": portfolio_yield_summary(rows), "bonds": list(rows)}
+        summary = dict(portfolio_yield_summary(weighted_rows))
     except ImportError:
-        return {"summary": None, "bonds": list(rows)}
+        return {"summary": None, "bonds": items}
+
+    # Compute dirty-MV-weighted modified duration in base currency (not returned by portfolio_yield_summary).
+    tot_dirty_mv = sum(float(r["nominal"]) * float(r["dirty"]) / 100.0 for r in weighted_rows)
+    if tot_dirty_mv > 0:
+        summary["weighted_modified_duration"] = (
+            sum(
+                float(r["modified_duration"]) * float(r["nominal"]) * float(r["dirty"]) / 100.0
+                for r in weighted_rows
+                if r.get("modified_duration") is not None
+            )
+            / tot_dirty_mv
+        )
+    else:
+        summary["weighted_modified_duration"] = None
+    summary["total_nominal_base"] = summary.get("total_nominal")
+    return {"summary": summary, "bonds": items}

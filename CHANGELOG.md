@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.6.1] - 2026-12-26
+
+### Security
+
+- Require Python `>=3.11.5` so `uv.lock` resolves `soupsieve 4.1.3` only, removing the vulnerable `soupsieve 2.10` fallback.
+
+### Changed
+
+- Declare `yfinance>=0.2,<2` explicitly and decompose `valuation.evaluate_balances` and `workbook.render_workbook` into focused helpers; add bond currency and base-nominal columns to the `Bonds` sheet.
+
+### Added
+
+- Pre-indexed, date-normalized `MarketHistory` query layer (`market_data.py`) unifying listing disambiguation, O(log N) binary-search FX lookups, and `fhs-market-risk` FX normalization (including non-slash `FX:CCYBASE=X` pairs).
+- Typed `Finding` (`TypedDict`) with `severity` and `make_finding()`, internal `ValuationResult`, and `PositionValuation.ticker`.
+- Callable bond analytics for broker-snapshot bonds when `isin` is present in `book.bond_terms`, plus base-currency `weighted_modified_duration` in `bond_analytics.summary` and the `Bonds` workbook summary row.
+
+### Fixed
+
+- Weight portfolio bond summary yields (`dv01_weighted_ytc`, `clean_mv_current_yield`, `total_nominal_base`) in base currency instead of mixing raw local face values across currencies.
+- Parse ISO dates before deduplicating broker snapshots so non-ISO dates are never silently dropped and future-only accounts emit `broker_snapshot_after_valuation`.
+- Roll weekend received dividends forward to the next weekday session in `derive_daily_performance`, compute `coverage_pct` from deduplicated broker snapshots, prefer `lot.cost_basis_base` on entry day, and bound `summarize_income` to `valuation_date`.
+
+### Upgrade
+
+- Action required: None (requires Python `>=3.11.5`).
+- Rollback: Compatible with `0.5.0`.
+
 ## [0.5.0] - 2026-12-22
 
 ### Changed

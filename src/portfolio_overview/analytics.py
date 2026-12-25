@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import date
 from typing import Any
 
 from .schema import IncomeEvent, PositionValuation
@@ -81,10 +82,11 @@ def concentration_metrics(positions: Sequence[PositionValuation], nav: float) ->
 def summarize_income(
     income: Sequence[IncomeEvent],
     *,
+    val_date: date | None = None,
     has_broker_snapshots: bool = False,
 ) -> dict[str, Any] | None:
-    """Summarize recorded `status == 'received'` income events from `book.income`."""
-    received = [ev for ev in income if ev.status.lower() == "received"]
+    """Summarize recorded `status == 'received'` income events on or before `val_date`."""
+    received = [ev for ev in income if ev.status.lower() == "received" and (val_date is None or ev.date <= val_date)]
     if not received:
         return None
 

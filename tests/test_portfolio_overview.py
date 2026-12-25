@@ -846,3 +846,233 @@ def test_balances_that_cannot_describe_the_valuation_date_are_reported():
     report = evaluate(book)
     assert [f["code"] for f in report.findings if "balance" in f["code"]] == ["unreadable_balance_date"]
     assert report.nav == pytest.approx(fresh_nav)
+
+
+def test_multicurrency_bond_summary_weights_in_base_currency_and_renders_duration(tmp_path: Path):
+    from datetime import date
+
+    import pandas as pd
+
+    from portfolio_overview.schema import Lot
+
+    book = load_book(DEMO_DIR)
+    # Add a 10M JPY (~$66.7k) 1.0% bond alongside the existing 100k EUR (~$109.5k) 6.5% AT1.
+    book.lots.append(
+        Lot(
+            account="CustodianBeta",
+            name="Synthetic JPY Bond",
+            isin="SYNTH_JPY_BOND",
+            ticker="SJPY.JP",
+            ccy="JPY",
+            asset_class="Bond",
+            is_bond=True,
+            qty=10_000_000.0,
+            avg_cost_local=100.0,
+        )
+    )
+    book.bond_terms["SYNTH_JPY_BOND"] = {
+        "isin": "SYNTH_JPY_BOND",
+        "name": "Synthetic JPY Bond",
+        "coupon": 0.01,
+        "frequency": 2,
+        "pay_anchors": [[5, 15], [11, 15]],
+        "day_count": "ACT/ACT",
+        "payment_convention": "Following",
+        "payment_calendar": "TARGET",
+        "settlement_days": 2,
+        "first_call": "2030-05-15",
+        "call_price": 100.0,
+    }
+    extra = pd.DataFrame(
+        [
+            {
+                "Date": date(2026, 6, 5),
+                "ISIN": "SYNTH_JPY_BOND",
+                "Ticker": "SJPY.JP",
+                "Bloomberg": "SJPY JP",
+                "Asset class": "Bond",
+                "Currency": "JPY",
+                "Close local": 100.0,
+                "Source": "synthetic",
+            },
+            {
+                "Date": date(2026, 6, 5),
+                "ISIN": "FX:USDJPY=X",
+                "Ticker": "USDJPY=X",
+                "Bloomberg": "USDJPY",
+                "Asset class": "FX",
+                "Currency": "JPY",
+                "Close local": 150.0,
+                "Source": "synthetic",
+            },
+        ]
+    )
+    book.market_history = pd.concat([book.market_history, extra], ignore_index=True)
+
+    report = evaluate(book)
+    assert report.bond_analytics is not None
+    summary = report.bond_analytics["summary"]
+    # Base-weighted current yield is ~4.44% (not ~1.05% from raw JPY nominal dominance).
+    assert 4.0 < summary["clean_mv_current_yield"] < 5.0
+    assert 4.0 < summary["dv01_weighted_ytc"] < 5.0
+    assert summary["weighted_modified_duration"] is not None
+    assert summary["weighted_modified_duration"] > 2.0
+
+    # Workbook Bonds summary row populates Mod Dur and base nominal cleanly.
+    xlsx = render_workbook(report, tmp_path / "bonds.xlsx")
+    wb = load_workbook(xlsx, data_only=True)
+    ws_b = wb["Bonds"]
+    summary_row = next(r for r in ws_b.iter_rows(values_only=True) if r and r[0] == "Portfolio Bond Summary")
+    assert summary_row[4] == pytest.approx(summary["total_nominal_base"], abs=1e-4)
+    assert summary_row[10] == pytest.approx(summary["weighted_modified_duration"], abs=1e-4)
+
+
+def test_broker_snapshot_bond_analytics_and_unreadable_or_future_dates():
+    book = load_book(DEMO_DIR)
+    base_nav = evaluate(book).nav
+
+    # 1. "31/05/2026" is lexicographically > "2026-06-05" but must NOT be silently dropped.
+    book.broker_snapshots = [
+        {
+            "account": "IBKR_DDMMYYYY",
+            "end": "31/05/2026",
+            "positions": [],
+            "cash": [{"ccy": "USD", "balance": 5000.0, "fx": 1.0}],
+        },
+        {
+            "account": "IBKR_FUTURE_ONLY",
+            "end": "2026-06-10",
+            "positions": [],
+            "cash": [{"ccy": "USD", "balance": 9999.0, "fx": 1.0}],
+        },
+        {
+            "account": "IBKR_BOND",
+            "end": "2026-06-05",
+            "positions": [
+                {
+                    "isin": "SYNTH_AT1_01",
+                    "symbol": "SAT1",
+                    "name": "Broker AT1",
+                    "asset": "BOND",
+                    "ccy": "EUR",
+                    "qty": 50000.0,
+                    "price": 99.5,
+                    "value": 49750.0,
+                    "fx": 1.10,
+                    "accrued": 188.0,
+                }
+            ],
+            "cash": [],
+        },
+    ]
+    report = evaluate(book)
+    codes = {(f["code"], f.get("account")) for f in report.findings}
+    assert ("unreadable_balance_date", "IBKR_DDMMYYYY") in codes
+    assert ("broker_snapshot_after_valuation", "IBKR_FUTURE_ONLY") in codes
+    assert "IBKR_DDMMYYYY" in {a.account for a in report.accounts}
+    assert "IBKR_FUTURE_ONLY" not in {a.account for a in report.accounts}
+    # IBKR_BOND bond position gets bond_yield and enters bond_analytics.
+    brk_bond = next(p for p in report.positions if p.account == "IBKR_BOND")
+    assert brk_bond.bond_yield is not None and brk_bond.bond_yield["ytc"] is not None
+    assert report.bond_analytics is not None and len(report.bond_analytics["bonds"]) == 2
+    assert report.nav == pytest.approx(base_nav + 5000.0 + (49750.0 + 188.0) * 1.10, abs=1e-4)
+
+
+def test_programmatic_string_dates_and_fx_without_slash_in_market_risk():
+    from datetime import date, timedelta
+
+    import pandas as pd
+
+    book = load_book(DEMO_DIR)
+    days = []
+    cur = date(2026, 2, 16)
+    while len(days) < 75:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur += timedelta(days=1)
+    rows = []
+    for i, d in enumerate(days):
+        rows.append(
+            {
+                "Date": d.isoformat(),  # String dates instead of datetime.date!
+                "ISIN": "SYNTH_EQ_EU01",
+                "Ticker": "SEB.EU",
+                "Bloomberg": "SEB GY",
+                "Asset class": "Equity",
+                "Currency": "EUR",
+                "Close local": 25.0 * (1.0 + 0.005 * ((i % 7) - 3)),
+                "Source": "synthetic",
+            }
+        )
+        rows.append(
+            {
+                "Date": d.isoformat(),
+                "ISIN": "FX:EURUSD=X",  # Inverse pair without slash
+                "Ticker": "EURUSD=X",
+                "Bloomberg": "EURUSD",
+                "Asset class": "FX",
+                "Currency": "USD",
+                "Close local": 1.10 + 0.002 * ((i % 5) - 2),
+                "Source": "synthetic",
+            }
+        )
+    book.lots = [lot for lot in book.lots if lot.isin == "SYNTH_EQ_EU01"]
+    book.cash = []
+    book.credit_facilities = []
+    book.market_history = pd.DataFrame(rows)
+    book.config = type(book.config)(**{**book.config.__dict__, "valuation_date": None})
+
+    report = evaluate(book)
+    assert report.valuation_date == days[-1].isoformat()
+    assert report.market_risk is not None
+    assert report.market_risk.get("observations", 0) >= 60
+
+
+def test_derived_twr_weekend_dividend_deduped_coverage_and_income_val_date_bound():
+    from datetime import date
+
+    import pandas as pd
+
+    from portfolio_overview.schema import IncomeEvent
+
+    days = [date(2026, 5, 29), date(2026, 6, 1), date(2026, 6, 2), date(2026, 6, 3), date(2026, 6, 4), date(2026, 6, 5)]
+
+    def make_book():
+        book = load_book(DEMO_DIR)
+        book.daily_performance = []
+        rows = []
+        for d in days:
+            for _, r in book.market_history[book.market_history["Date"] == date(2026, 6, 5)].iterrows():
+                row = r.to_dict()
+                row["Date"] = d
+                rows.append(row)
+        book.market_history = pd.DataFrame(rows)
+        return book
+
+    # 1. Weekend received dividend (Saturday 2026-05-30) rolls forward to Monday 2026-06-01 instead of being dropped.
+    b_none = make_book()
+    b_wknd = make_book()
+    b_wknd.income = [
+        IncomeEvent(date=date(2026, 5, 30), account="BrokerAlpha", isin="SYNTH_EQ_US01", amount_base=1000.0),
+        # Future received income after valuation_date must be excluded from both TWR and income_summary.
+        IncomeEvent(date=date(2026, 12, 31), account="BrokerAlpha", isin="SYNTH_EQ_US01", amount_base=9999.0),
+    ]
+    r_none = evaluate(b_none)
+    r_wknd = evaluate(b_wknd)
+    assert r_wknd.performance["period_twr"]["twr"] > r_none.performance["period_twr"]["twr"] + 0.002
+    assert r_wknd.income_summary is not None
+    assert r_wknd.income_summary["total_base"] == pytest.approx(1000.0)
+
+    # 2. Multi-date snapshots for 1 broker account count 1 position (3/4 = 0.75), not 3 (3/6 = 0.50).
+    b_cov = make_book()
+    b_cov.broker_snapshots = [
+        {
+            "account": "IBKR",
+            "end": d.isoformat(),
+            "positions": [{"isin": "B1", "ccy": "USD", "qty": 1, "value": 100, "fx": 1}],
+            "cash": [],
+        }
+        for d in (date(2026, 6, 3), date(2026, 6, 4), date(2026, 6, 5))
+    ]
+    r_cov = evaluate(b_cov)
+    assert r_cov.performance["coverage_pct"] == pytest.approx(0.75)

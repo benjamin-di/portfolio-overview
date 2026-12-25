@@ -17,6 +17,7 @@ from eod_market_data import store as eod_store
 from eod_market_data.providers import yfinance as eod_yf
 
 from .loaders import load_book
+from .valuation import deduplicate_broker_snapshots
 
 DEFAULT_LOOKBACK_DAYS = 1100  # ~3 years so FHS VaR (>=80) and walk-forward backtest (>=140) work out of the box.
 
@@ -149,11 +150,20 @@ def fetch_market_data(
     bbg_map = _existing_bloomberg_map(existing)
 
     warnings: list[str] = []
+    qccy_cache: dict[str, str | None] = {}
+
+    def _cached_qccy(tkr: str) -> str | None:
+        if tkr not in qccy_cache:
+            qccy_cache[tkr] = _yf_quote_currency(tkr)
+        return qccy_cache[tkr]
+
     # 1. Collect security targets (manual lots + explicitly mapped broker positions + benchmarks).
     targets: dict[tuple[str, str, str], dict[str, Any]] = {}
     currencies: set[str] = {base_ccy}
 
     for lot in book.lots:
+        if lot.sold_date is not None and lot.sold_date <= start_date:
+            continue
         ccy = lot.ccy.upper()
         currencies.add(ccy)
         tkr, divisor = _resolve_ticker_spec(lot.isin, lot.ticker, lot.price_divisor, cfg.market_tickers)
@@ -169,7 +179,7 @@ def fetch_market_data(
             "price_divisor": divisor,
         }
 
-    for snap in book.broker_snapshots:
+    for snap in deduplicate_broker_snapshots(book.broker_snapshots, end_date):
         for bp in snap.get("positions") or []:
             ccy = str(bp.get("ccy") or base_ccy).upper()
             currencies.add(ccy)
@@ -208,7 +218,7 @@ def fetch_market_data(
         if any(t["isin"] == key or t["ticker"] == key for t in targets.values()):
             continue
         tkr, divisor = _resolve_ticker_spec(key, key, 1.0, cfg.market_tickers)
-        q_ccy = (_yf_quote_currency(tkr) or base_ccy).upper()
+        q_ccy = (_cached_qccy(tkr) or base_ccy).upper()
         if q_ccy in ("GBP", "GBX"):
             q_ccy = "GBP"
         currencies.add(q_ccy)
@@ -228,7 +238,7 @@ def fetch_market_data(
 
     for (isin, tkr, ccy), meta in sorted(targets.items()):
         divisor = float(meta["price_divisor"])
-        raw_qccy = _yf_quote_currency(tkr)
+        raw_qccy = _cached_qccy(tkr)
         if raw_qccy in ("GBp", "GBX") and abs(divisor - 1.0) < 1e-12:
             divisor = 100.0
             warnings.append(f"Auto-scaled {tkr} ({isin}) from {raw_qccy} to GBP (÷ 100)")
