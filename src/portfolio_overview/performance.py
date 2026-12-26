@@ -22,7 +22,8 @@ from portfolio_twr import (
 )
 
 from .market_data import MarketHistory
-from .schema import Finding, Lot, PortfolioBook, make_finding
+from .performance_scope import ManualHistory, add_performance_scope
+from .schema import Finding, Lot, PortfolioBook, PositionValuation, make_finding
 from .valuation import classify_exposure, deduplicate_broker_snapshots
 
 
@@ -124,6 +125,7 @@ def derive_daily_performance(
     *,
     history: MarketHistory | None = None,
     deduplicated_snapshots: list[dict[str, Any]] | None = None,
+    audit: ManualHistory | None = None,
 ) -> tuple[list[dict[str, Any]], float | None]:
     """Synthesize daily securities-sleeve TWR rows from `book.lots` + received `book.income` + `market_history`.
 
@@ -140,6 +142,7 @@ def derive_daily_performance(
     if hist.is_empty or not book.lots:
         return [], None
 
+    audit = audit if audit is not None else ManualHistory()
     eligible: list[Lot] = []
     for lot in book.lots:
         if lot.earmarked or abs(lot.qty) < 1e-12:
@@ -155,7 +158,7 @@ def derive_daily_performance(
     covered: list[dict[str, Any]] = []
     excluded_reasons: list[str] = []
     for lot in eligible:
-        sub = hist.series_for(lot.isin, lot.ticker, lot.ccy)
+        sub = hist.series_for(lot.isin, lot.ticker, lot.ccy, as_of=val_date)
         px_map = _adjusted_price_map(sub)
         if len(px_map) < 2:
             excluded_reasons.append(f"{lot.name} ({lot.isin}): insufficient price history")
@@ -198,7 +201,10 @@ def derive_daily_performance(
 
     def _fx_on(ccy: str, d: date) -> float | None:
         try:
-            return hist.latest_fx(ccy, d)[0]
+            rate, observed = hist.latest_fx(ccy, d)
+            if observed != d.isoformat():
+                audit.complete = False
+            return rate
         except ValueError:
             return None
 
@@ -215,6 +221,9 @@ def derive_daily_performance(
     sessions = all_sessions[valid_start_idx:]
     if len(sessions) < 2:
         return [], None
+
+    if sessions[0] != first_weekday:
+        audit.complete = False
 
     # Filter received income strictly to covered lot ISINs, rolling weekend receipts to the next weekday <= val_date.
     covered_isins = {entry["lot"].isin for entry in covered}
@@ -233,6 +242,8 @@ def derive_daily_performance(
     for idx, entry in enumerate(covered):
         lot = entry["lot"]
         if lot.cost_date is None or lot.cost_date <= seed_date:
+            if seed_date not in entry["px_map"]:
+                audit.complete = False
             px0 = _price_on_or_before(entry["px_map"], entry["dates"], seed_date)
             fx0 = _fx_on(lot.ccy.upper(), seed_date)
             if px0 is not None and fx0 is not None:
@@ -256,6 +267,8 @@ def derive_daily_performance(
             ccy = lot.ccy.upper()
             fx_d = _fx_on(ccy, d)
             px_d = _price_on_or_before(entry["px_map"], entry["dates"], d)
+            if d not in entry["px_map"] or fx_d is None:
+                audit.complete = False
             if fx_d is None or px_d is None:
                 continue
 
@@ -266,6 +279,7 @@ def derive_daily_performance(
                 elif lot.avg_cost_local > 0:
                     open_base = lot.qty * lot.avg_cost_local * entry["scale"] * fx_d
                 else:
+                    audit.complete = False
                     # Without cost basis, seed at close and begin return tracking next session.
                     prev_val[idx] = lot.qty * px_d * entry["scale"] * fx_d
                     continue
@@ -278,6 +292,7 @@ def derive_daily_performance(
             else:
                 close_base = lot.qty * px_d * entry["scale"] * fx_d
 
+            audit.participants.add(lot)
             pnl = close_base - open_base
             day_pnl += pnl
             day_basis += open_base
@@ -330,7 +345,7 @@ def derive_daily_performance(
         findings.append(
             make_finding(
                 "derived_twr_partial_coverage",
-                f"Derived securities-sleeve TWR covers {coverage_pct:.0%} of positions ({detail})",
+                f"Manual TWR excludes some inputs ({detail})",
                 severity="info",
             )
         )
@@ -344,6 +359,7 @@ def evaluate_performance(
     anchor_date: date,
     val_date: date,
     *,
+    positions: list[PositionValuation],
     history: MarketHistory | None = None,
     deduplicated_snapshots: list[dict[str, Any]] | None = None,
     findings: list[Finding] | None = None,
@@ -352,6 +368,7 @@ def evaluate_performance(
     base_ccy = cfg.base_currency.upper()
     hist = history if history is not None else MarketHistory(book.market_history, base_ccy)
 
+    audit = ManualHistory()
     if book.daily_performance:
         sorted_perf = sorted(book.daily_performance, key=lambda r: str(r["date"]))
         series_source = "provided"
@@ -364,6 +381,7 @@ def evaluate_performance(
             findings=findings,
             history=hist,
             deduplicated_snapshots=deduplicated_snapshots,
+            audit=audit,
         )
         series_source = "derived_manual_securities_sleeve" if sorted_perf else "none"
 
@@ -379,6 +397,7 @@ def evaluate_performance(
         out["monthly"] = monthly_returns(sorted_perf)
         first_day = date.fromisoformat(str(sorted_perf[0]["date"]))
         last_day = date.fromisoformat(str(sorted_perf[-1]["date"]))
+        out.update(series_start=first_day.isoformat(), series_end=last_day.isoformat())
         try:
             out["period_twr"] = linked_twr(sorted_perf, first_day, last_day)
         except PerformanceUnavailable as exc:
@@ -390,6 +409,13 @@ def evaluate_performance(
             out["benchmarks"] = {
                 label: benchmark_statistics(sorted_perf, series) for label, series in bench_series.items()
             }
+
+    snapshots = (
+        deduplicated_snapshots
+        if deduplicated_snapshots is not None
+        else deduplicate_broker_snapshots(book.broker_snapshots, val_date)
+    )
+    add_performance_scope(out, book, snapshots, positions, findings or [], audit, anchor_date, val_date)
 
     # Optional Money-Weighted Return (XIRR / period MWR) when opening_nav is supplied.
     if cfg.opening_nav is not None:

@@ -1,0 +1,13 @@
+lots:
+  - account: SYNTH_EXTERNAL
+    name: Synthetic External Equity C
+    isin: SYNTH_EQ_C
+    ticker: SYNTH_C.US
+    ccy: USD
+    asset_class: Equity
+    qty: 10
+    avg_cost_local: 100.0
+    cost_basis_base: 1000.0
+    country: United States
+    sector: Industrials
+    issuer: Synthetic External Corp

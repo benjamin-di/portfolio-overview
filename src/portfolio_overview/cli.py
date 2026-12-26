@@ -27,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
         "--out", type=Path, default=Path("demo-report"), help="New output directory (default: demo-report)"
     )
 
+    demo.add_argument("--scenario", choices=("manual", "ibkr", "mixed"), default="manual")
+
     p_init = sub.add_parser("init", help="Scaffold a starter portfolio directory")
     p_init.add_argument("directory", type=Path, help="Target portfolio directory to create")
     p_init.add_argument("--force", action="store_true", help="Overwrite the files being initialized")
@@ -48,6 +50,12 @@ def main(argv: list[str] | None = None) -> int:
     p_val = sub.add_parser("validate", help="Load and validate a portfolio directory")
     p_val.add_argument("directory", type=Path, help="Path to portfolio data directory")
     p_val.add_argument("--strict", action="store_true", help="Exit 1 if any warning or error is reported")
+
+    p_val.add_argument(
+        "--require-full-performance",
+        action="store_true",
+        help="Require complete manual securities performance or one current broker statement",
+    )
 
     p_build = sub.add_parser("build", help="Evaluate portfolio and write JSON report + Excel workbook")
     p_build.add_argument("directory", type=Path, help="Path to portfolio data directory")
@@ -91,8 +99,13 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "demo":
         # Claim a fresh directory before copying inputs or writing either report.
         args.out.mkdir(parents=True, exist_ok=False)
-        source = distribution("portfolio-overview").locate_file("portfolio_overview/demo_inputs")
-        directory = shutil.copytree(source, args.out / "inputs")
+        package = distribution("portfolio-overview")
+        folder = "demo_inputs" if args.scenario == "manual" else "demo_ibkr"
+        directory = shutil.copytree(package.locate_file(f"portfolio_overview/{folder}"), args.out / "inputs")
+        if args.scenario == "mixed":
+            shutil.copytree(
+                package.locate_file("portfolio_overview/demo_manual_addition"), directory, dirs_exist_ok=True
+            )
         print(f"Synthetic demo inputs: {directory}")
     else:
         directory = args.directory
@@ -103,13 +116,16 @@ def _run(args: argparse.Namespace) -> int:
         for finding in report.findings:
             print(f"{finding['severity']}: {finding['code']}: {finding['message']}", file=sys.stderr)
         flagged = any(f["severity"] in {"warning", "error"} for f in report.findings)
-        status = "Review" if flagged else "OK"
+        incomplete = args.require_full_performance and not report.performance["full_performance"]
+        if incomplete:
+            print("Incomplete performance:", report.performance["scope_note"], file=sys.stderr)
+        status = "Review" if flagged or incomplete else "OK"
         print(
             f"{status}: {report.valuation_date} | NAV {report.base_currency} {report.nav:,.2f} "
             f"| {len(report.accounts)} accounts | {len(report.positions)} positions "
             f"| {len(report.findings)} findings"
         )
-        return int(args.strict and flagged)
+        return int(incomplete or (args.strict and flagged))
 
     out_dir: Path = args.out
     out_dir.mkdir(parents=True, exist_ok=True)

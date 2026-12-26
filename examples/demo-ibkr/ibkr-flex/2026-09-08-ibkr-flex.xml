@@ -1,0 +1,44 @@
+<FlexQueryResponse queryName="Portfolio Accounting" type="AF">
+  <FlexStatements>
+    <FlexStatement accountId="SYNTH_BROKER" fromDate="20260908" toDate="20260908" whenGenerated="20260909;070000">
+      <CashReport>
+        <CashReportCurrency currency="USD" fromDate="20260908" toDate="20260908" startingCash="200" endingCash="200" endingSettledCash="200"/>
+        <CashReportCurrency currency="EUR" fromDate="20260908" toDate="20260908" startingCash="100" endingCash="100" endingSettledCash="100"/>
+      </CashReport>
+      <OpenPositions>
+        <OpenPosition conid="1001" isin="SYNTH_EQ_A" symbol="SYNTH_A" description="Synthetic Alpha Equity" assetCategory="STK" currency="USD" reportDate="20260908" levelOfDetail="SUMMARY" position="10" markPrice="50" positionValue="500" costBasisMoney="450" costBasisPrice="45" fifoPnlUnrealized="50" fxRateToBase="1" multiplier="1"/>
+        <OpenPosition conid="1002" isin="SYNTH_EQ_B" symbol="SYNTH_B" description="Synthetic Beta Equity" assetCategory="STK" currency="EUR" reportDate="20260908" levelOfDetail="SUMMARY" position="4" markPrice="25" positionValue="100" costBasisMoney="90" costBasisPrice="22.5" fifoPnlUnrealized="10" fxRateToBase="1.2" multiplier="1"/>
+      </OpenPositions>
+      <InterestAccruals>
+        <InterestAccrual currency="USD" fromDate="20260908" toDate="20260908" startingAccrualBalance="5" interestAccrued="0" accrualReversal="0" endingAccrualBalance="5"/>
+      </InterestAccruals>
+      <OpenDividendAccruals>
+        <Accrual currency="EUR" isin="SYNTH_EQ_B" netAmount="5"/>
+      </OpenDividendAccruals>
+      <EquitySummaryInBase>
+        <EquitySummary currency="USD" reportDate="20260908" cash="320" stock="620" bonds="0" interestAccruals="5" dividendAccruals="6" total="951" brokerInterestAccrualsComponent="5" bondInterestAccrualsComponent="0"/>
+      </EquitySummaryInBase>
+      <ConversionRates>
+        <ConversionRate reportDate="20260908" fromCurrency="EUR" toCurrency="USD" rate="1.2"/>
+      </ConversionRates>
+      <FxPositions>
+        <FxPosition fxCurrency="USD" functionalCurrency="USD" reportDate="20260908" levelOfDetail="SUMMARY" quantity="200" value="200" costBasis="-200" unrealizedPL="0"/>
+        <FxPosition fxCurrency="EUR" functionalCurrency="USD" reportDate="20260908" levelOfDetail="SUMMARY" quantity="100" value="120" costBasis="-110" unrealizedPL="10"/>
+      </FxPositions>
+      <FxTransactions>
+        <FxTransaction functionalCurrency="USD" levelOfDetail="TRANSACTION" proceeds="120" cost="-120" realizedPL="0"/>
+      </FxTransactions>
+      <ChangeInNAV currency="USD" fromDate="20260908" toDate="20260908" startingValue="940" endingValue="951" twr="1.17" mtm="11" mtmAtPaxos="0" realized="0" changeInUnrealized="0" costAdjustments="0" transferredPnlAdjustments="0" depositsWithdrawals="0" carbonCredits="0" donations="0" internalCashTransfers="0" paxosTransfers="0" excessFundSweep="0" assetTransfers="0" debitCardActivity="0" billPay="0" grantActivity="0" dividends="0" withholdingTax="0" withholding871m="0" withholdingTaxCollected="0" changeInDividendAccruals="0" changeInLiteSurchargeAccruals="0" changeInCGTWithholdingAccruals="0" interest="0" changeInInterestAccruals="0" changeInIncentiveCouponAccruals="0" brokerFees="0" changeInBrokerFeeAccruals="0" advisorFees="0" clientFees="0" otherFees="0" otherIncome="0" feesReceivables="0" commissions="0" commissionsAtPaxos="0" referralFee="0" commissionCreditsRedemption="0" commissionReceivables="0" forexCommissions="0" transactionTax="0" taxReceivables="0" salesTax="0" billableSalesTax="0" softDollars="0" netFxTrading="0" fxTranslation="0" linkingAdjustments="0" other="0" corporateActionProceeds="0"/>
+      <MTMPerformanceSummaryInBase>
+        <MTMPerformanceSummaryUnderlying assetCategory="STK" conid="1001" isin="SYNTH_EQ_A" symbol="SYNTH_A" description="Synthetic Alpha Equity" transactionMtm="0" priorOpenMtm="8" commissions="0" other="0" otherWithAccruals="0" total="8" totalWithAccruals="8"/>
+        <MTMPerformanceSummaryUnderlying assetCategory="STK" conid="1002" isin="SYNTH_EQ_B" symbol="SYNTH_B" description="Synthetic Beta Equity" transactionMtm="0" priorOpenMtm="3" commissions="0" other="0" otherWithAccruals="0" total="3" totalWithAccruals="3"/>
+        <MTMPerformanceSummaryUnderlying assetCategory="" conid="" isin="" symbol="" description="Total P/L" transactionMtm="0" priorOpenMtm="11" commissions="0" other="0" otherWithAccruals="0" total="11" totalWithAccruals="11"/>
+      </MTMPerformanceSummaryInBase>
+      <FIFOPerformanceSummaryInBase>
+        <FIFOPerformanceSummaryUnderlying assetCategory="STK" conid="1001" isin="SYNTH_EQ_A" symbol="SYNTH_A" description="Synthetic Alpha Equity" costAdj="0" realizedSTProfit="0" realizedSTLoss="0" realizedLTProfit="0" realizedLTLoss="0" totalRealizedPnl="0" unrealizedSTProfit="50" unrealizedSTLoss="0" unrealizedLTProfit="0" unrealizedLTLoss="0" totalUnrealizedPnl="50" totalFifoPnl="50" transferredPnl="0"/>
+        <FIFOPerformanceSummaryUnderlying assetCategory="STK" conid="1002" isin="SYNTH_EQ_B" symbol="SYNTH_B" description="Synthetic Beta Equity" costAdj="0" realizedSTProfit="0" realizedSTLoss="0" realizedLTProfit="0" realizedLTLoss="0" totalRealizedPnl="0" unrealizedSTProfit="12" unrealizedSTLoss="0" unrealizedLTProfit="0" unrealizedLTLoss="0" totalUnrealizedPnl="12" totalFifoPnl="12" transferredPnl="0"/>
+        <FIFOPerformanceSummaryUnderlying assetCategory="" conid="" isin="" symbol="" description="Total (All Assets)" costAdj="0" realizedSTProfit="0" realizedSTLoss="0" realizedLTProfit="0" realizedLTLoss="0" totalRealizedPnl="0" unrealizedSTProfit="62" unrealizedSTLoss="0" unrealizedLTProfit="0" unrealizedLTLoss="0" totalUnrealizedPnl="62" totalFifoPnl="62" transferredPnl="0"/>
+      </FIFOPerformanceSummaryInBase>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>

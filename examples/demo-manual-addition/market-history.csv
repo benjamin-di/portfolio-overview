@@ -1,0 +1,4 @@
+Date,ISIN,Ticker,Bloomberg,Asset class,Currency,Close local,Source
+2026-09-04,SYNTH_EQ_C,SYNTH_C.US,SYNTH_C US,Equity,USD,100.0,synthetic
+2026-09-07,SYNTH_EQ_C,SYNTH_C.US,SYNTH_C US,Equity,USD,100.0,synthetic
+2026-09-08,SYNTH_EQ_C,SYNTH_C.US,SYNTH_C US,Equity,USD,102.0,synthetic

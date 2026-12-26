@@ -1,0 +1,12 @@
+base_currency: USD
+valuation_date: "2026-09-08"
+anchor_date: "2025-12-31"
+display_timezone: UTC
+fx_shock: 0.10
+fx_materiality: 0.01
+ibkr_flex:
+  account: SYNTH_BROKER
+  query_name: Portfolio Accounting
+themes:
+  SYNTH_EQ_A: Synthetic US Equities
+  SYNTH_EQ_B: Synthetic European Equities

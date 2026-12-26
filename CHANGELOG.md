@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.8.0] - 2026-12-26
+
+### Changed
+
+- Open the workbook on a one-page dashboard with net assets, allocation, FX shocks, monthly returns and one-day risk. Summary!B5 still holds numeric NAV.
+
+### Added
+
+- See broker-reported returns and reconciled statement amounts alongside separate manual or supplied returns. Check how many closing positions and how much gross securities value the manual calculation covers.
+- Run the offline IBKR and mixed demos with `demo --scenario ibkr` and `demo --scenario mixed`. Use `validate --require-full-performance` to reject incomplete or separate performance scopes.
+
+### Fixed
+
+- Preserve imported spreadsheet labels as literal text, including labels that begin with an equals sign.
+
+### Upgrade
+
+- Action required: none.
+- Rollback: compatible with 0.7.0. Keep the same input files and omit the new flags. The earlier workbook layout and JSON omit the new performance details.
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

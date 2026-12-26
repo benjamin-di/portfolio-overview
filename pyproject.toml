@@ -1,6 +1,6 @@
 [project]
 name = "portfolio-overview"
-version = "0.7.0"
+version = "0.8.0"
 description = "Local portfolio analytics for Python and the CLI. Combine IBKR Flex and manual holdings across currencies in Excel and JSON."
 readme = "README.md"
 license = "MIT"
@@ -58,6 +58,10 @@ build-backend = "hatchling.build"
 packages = ["src/portfolio_overview"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"examples/demo-ibkr/ibkr-flex/2026-09-08-ibkr-flex.xml" = "portfolio_overview/demo_ibkr/ibkr-flex/2026-09-08-ibkr-flex.xml"
+"examples/demo-ibkr/portfolio.yaml" = "portfolio_overview/demo_ibkr/portfolio.yaml"
+"examples/demo-manual-addition/lots.yaml" = "portfolio_overview/demo_manual_addition/lots.yaml"
+"examples/demo-manual-addition/market-history.csv" = "portfolio_overview/demo_manual_addition/market-history.csv"
 "examples/demo-portfolio/bonds.yaml" = "portfolio_overview/demo_inputs/bonds.yaml"
 "examples/demo-portfolio/cash.yaml" = "portfolio_overview/demo_inputs/cash.yaml"
 "examples/demo-portfolio/financing.yaml" = "portfolio_overview/demo_inputs/financing.yaml"

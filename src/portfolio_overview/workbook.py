@@ -9,6 +9,7 @@ from typing import Any
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
+from .dashboard import write_summary
 from .schema import PortfolioReport
 
 _HDR_FILL = PatternFill(start_color="1F3864", end_color="1F3864", fill_type="solid")
@@ -66,47 +67,6 @@ def _write_table(
         ws.append(list(row))
         if fmts:
             _format_row(ws, ws.max_row, fmts)
-
-
-def _write_summary(wb: Workbook, report: PortfolioReport) -> None:
-    ccy = report.base_currency
-    ws = wb.active
-    ws.title = "Summary"
-    ws["A1"] = f"Portfolio Overview ({ccy})"
-    ws["A1"].font = _TITLE_FONT
-    ws["A2"] = f"Valuation Date: {report.valuation_date}  |  Anchor: {report.anchor_date}"
-
-    kpis: list[tuple[str, object, str]] = [
-        ("Net Asset Value (NAV)", report.nav, _NUM_FMT),
-        ("Gross Assets", report.gross_assets, _NUM_FMT),
-        ("Total Debt", report.total_debt, _NUM_FMT),
-        ("Accounts", len(report.accounts), _INT_FMT),
-        ("Positions", len(report.positions), _INT_FMT),
-    ]
-    mwr = report.performance.get("mwr") or {}
-    if mwr.get("period") is not None:
-        kpis.append(("Total-Portfolio MWR (Period)", mwr["period"], _PCT_FMT))
-    if mwr.get("annual_xirr") is not None:
-        kpis.append(("Total-Portfolio XIRR (Annualised)", mwr["annual_xirr"], _PCT_FMT))
-    twr_val = (report.performance.get("period_twr") or {}).get("twr")
-    if twr_val is not None:
-        src = report.performance.get("series_source", "provided")
-        twr_label = (
-            "Securities-Sleeve Linked TWR (Derived)"
-            if src == "derived_manual_securities_sleeve"
-            else "Period Linked TWR"
-        )
-        kpis.append((twr_label, twr_val, _PCT_FMT))
-    if report.findings:
-        kpis.append(("Data Quality Findings", len(report.findings), _INT_FMT))
-
-    ws.append([])
-    ws.append(["Metric", f"Value ({ccy})"])
-    _style_header(ws, 4, 2)
-    for label, val, fmt in kpis:
-        ws.append([label, val])
-        ws.cell(row=ws.max_row, column=2).number_format = fmt
-    _autofit(ws)
 
 
 def _write_accounts(wb: Workbook, report: PortfolioReport) -> None:
@@ -240,7 +200,7 @@ def _write_allocation_and_fx(wb: Workbook, report: PortfolioReport) -> None:
     _autofit(ws)
 
 
-def _write_performance_and_risk(wb: Workbook, report: PortfolioReport) -> None:
+def _write_performance_and_risk(wb: Workbook, report: PortfolioReport) -> int:
     ccy = report.base_currency
     ws = wb.create_sheet("Performance & Risk")
     ws.append(["Metric", "Value"])
@@ -249,14 +209,26 @@ def _write_performance_and_risk(wb: Workbook, report: PortfolioReport) -> None:
     perf = report.performance
     mwr = perf.get("mwr") or {}
     ws.append(["Series Source", str(perf.get("series_source", "provided"))])
-    if perf.get("coverage_pct") is not None:
-        ws.append(["Sleeve Coverage", perf["coverage_pct"]])
-        ws.cell(row=ws.max_row, column=2).number_format = _PCT_FMT
+    ws.append(["Scope", perf.get("scope_note")])
+    if perf.get("series_start"):
+        ws.append(["Series dates", f"{perf['series_start']} to {perf['series_end']}"])
+    coverage = perf.get("manual_coverage")
+    if coverage:
+        for label, key, fmt in (
+            ("Manual share of closing positions", "position_fraction", _PCT_FMT),
+            ("Manual share of gross securities", "value_fraction", _PCT_FMT),
+            (f"Covered securities ({ccy})", "covered_value", _NUM_FMT),
+            (f"All gross securities ({ccy})", "total_value", _NUM_FMT),
+        ):
+            ws.append([label, coverage[key]])
+            _format_row(ws, ws.max_row, {2: fmt})
+    series = "Supplied series" if perf.get("series_source") == "provided" else "Manual securities"
     ws.append(["Daily Performance Sessions", perf.get("daily_sessions", 0)])
 
     period_twr = perf.get("period_twr") or {}
     for label, val, fmt in (
-        ("Period Linked TWR", period_twr.get("twr"), _PCT_FMT),
+        (f"{series} linked TWR", period_twr.get("twr"), _PCT_FMT),
+        (f"{series} P&L ({ccy})", period_twr.get("pnl"), _NUM_FMT),
         ("MWR (Period)", mwr.get("period"), _PCT_FMT),
         ("MWR (Annualised XIRR)", mwr.get("annual_xirr"), _PCT_FMT),
         ("Modified Dietz", (perf.get("modified_dietz") or {}).get("value"), _PCT_FMT),
@@ -284,8 +256,10 @@ def _write_performance_and_risk(wb: Workbook, report: PortfolioReport) -> None:
 
     monthly = perf.get("monthly") or {}
     months = monthly.get("months") or []
+    month_start = 0
     if months:
-        _section_title(ws, "Monthly Returns")
+        _section_title(ws, f"Monthly Returns ({series})")
+        month_start = ws.max_row + 2
         _write_table(
             ws,
             ["Month", "TWR", "Sessions"],
@@ -317,6 +291,31 @@ def _write_performance_and_risk(wb: Workbook, report: PortfolioReport) -> None:
                 for b_label, b_stats in benchmarks.items()
             ],
             {2: _PCT_FMT, 3: _RATIO_FMT, 4: _RATIO_FMT, 5: _PCT_FMT, 6: _RATIO_FMT},
+        )
+
+    if perf.get("broker_periods"):
+        _section_title(ws, f"Broker-reported account returns ({ccy})")
+        _write_table(
+            ws,
+            [
+                "Account",
+                "From",
+                "Through",
+                "Opening NAV",
+                "Net funding",
+                "P&L",
+                "Closing NAV",
+                "TWR",
+                "Unavailable reason",
+            ],
+            [
+                [
+                    p.get(key)
+                    for key in ("account", "start", "end", "opening", "funding", "pnl", "closing", "twr", "reason")
+                ]
+                for p in perf["broker_periods"]
+            ],
+            {4: _NUM_FMT, 5: _NUM_FMT, 6: _NUM_FMT, 7: _NUM_FMT, 8: _PCT_FMT},
         )
 
     mr = report.market_risk
@@ -361,6 +360,7 @@ def _write_performance_and_risk(wb: Workbook, report: PortfolioReport) -> None:
                 {3: _NUM_FMT, 4: _PCT_FMT},
             )
     _autofit(ws)
+    return month_start
 
 
 def _write_concentration_and_income(wb: Workbook, report: PortfolioReport) -> None:
@@ -528,15 +528,24 @@ def _write_findings(wb: Workbook, report: PortfolioReport) -> None:
 def render_workbook(report: PortfolioReport, output_path: Path | str) -> Path:
     """Render a complete, modular Excel workbook strictly from `PortfolioReport`."""
     wb = Workbook()
-    _write_summary(wb, report)
+    wb.active.title = "Summary"
     _write_accounts(wb, report)
     _write_holdings(wb, report)
     _write_allocation_and_fx(wb, report)
-    _write_performance_and_risk(wb, report)
+    month_start = _write_performance_and_risk(wb, report)
+    write_summary(wb.active, report, wb["Performance & Risk"], month_start)
     _write_concentration_and_income(wb, report)
     _write_bonds(wb, report)
     _write_credit_facilities(wb, report)
     _write_findings(wb, report)
+
+    # All report values are precomputed. Preserve imported labels literally,
+    # including text that Excel would otherwise interpret as a formula or error.
+    for sheet in wb:
+        for row in sheet:
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
 
     dest = Path(output_path)
     dest.parent.mkdir(parents=True, exist_ok=True)

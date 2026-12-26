@@ -61,6 +61,7 @@ def evaluate(book: PortfolioBook) -> PortfolioReport:
         anchor_date,
         val_date,
         history=history,
+        positions=bal.positions,
         deduplicated_snapshots=bal.deduplicated_snapshots,
         findings=bal.findings,
     )
