@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.2] - 2026-12-26
+
+### Changed
+
+- Calculate daily returns faster for portfolios with multiple lots of the same listing. Each calculation reuses the adjusted price history while checking coverage and split dates for each lot.
+
+### Upgrade
+
+- Action required: none.
+- Rollback: compatible with 0.8.1. Use the same holdings and history files.
+
 ## [0.8.1] - 2026-12-26
 
 ### Changed

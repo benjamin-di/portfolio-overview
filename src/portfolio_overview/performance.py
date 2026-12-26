@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_right
 from datetime import date, timedelta
+from functools import cache
 from typing import Any
 
 import pandas as pd
@@ -38,11 +39,10 @@ def _adjusted_price_map(sub: pd.DataFrame) -> dict[date, float]:
         else [1.0] * len(dedup)
     )
     out: dict[date, float] = {}
-    for (_, row), div in zip(dedup.iterrows(), divisors, strict=True):
-        raw_px = float(row["Close local"])
+    for d, raw, div in zip(dedup["Date"], dedup["Close local"], divisors, strict=True):
+        raw_px = float(raw)
         if not math.isfinite(raw_px) or raw_px <= 0 or not math.isfinite(div) or div <= 0:
             continue
-        d = row["Date"]
         if isinstance(d, str):
             d = date.fromisoformat(d[:10])
         out[d] = raw_px / div
@@ -155,18 +155,24 @@ def derive_daily_performance(
     if not eligible:
         return [], None
 
+    @cache
+    def _listing_prices(isin: str, ticker: str, ccy: str) -> tuple[dict[date, float], list[date], bool]:
+        """Share price history within this derivation, keeping eligibility and valuation per lot."""
+        sub = hist.series_for(isin, ticker, ccy, as_of=val_date)
+        prices = _adjusted_price_map(sub)
+        has_split = "Source" in sub.columns and has_unadjusted_split(sub["Source"])
+        return prices, sorted(prices), has_split
+
     covered: list[dict[str, Any]] = []
     excluded_reasons: list[str] = []
     for lot in eligible:
-        sub = hist.series_for(lot.isin, lot.ticker, lot.ccy, as_of=val_date)
-        px_map = _adjusted_price_map(sub)
+        px_map, sorted_dates, has_split = _listing_prices(lot.isin, lot.ticker, lot.ccy)
         if len(px_map) < 2:
             excluded_reasons.append(f"{lot.name} ({lot.isin}): insufficient price history")
             continue
-        if lot.sold_date is not None and "Source" in sub.columns and has_unadjusted_split(sub["Source"]):
+        if lot.sold_date is not None and has_split:
             excluded_reasons.append(f"{lot.name} ({lot.isin}): sold lot crosses split-annotated history")
             continue
-        sorted_dates = sorted(px_map)
         exp_cls = classify_exposure(lot.asset_class, lot.isin, lot.name, lot.sector, cfg.exposure_overrides)
         covered.append(
             {

@@ -18,7 +18,7 @@ from .schema import (
 )
 from .workbook import render_workbook
 
-__version__ = "0.8.1"
+__version__ = "0.8.2"
 
 __all__ = [
     "SCHEMA_VERSION",
