@@ -1,6 +1,6 @@
 [project]
 name = "portfolio-overview"
-version = "0.8.0"
+version = "0.8.1"
 description = "Local portfolio analytics for Python and the CLI. Combine IBKR Flex and manual holdings across currencies in Excel and JSON."
 readme = "README.md"
 license = "MIT"

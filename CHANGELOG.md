@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.1] - 2026-12-26
+
+### Changed
+
+- Start with a shorter README and a worked example that reconciles an IBKR statement with shares held elsewhere. Read the numbers without installing the package, then reproduce them with the mixed demo.
+- Follow the Flex XML import guide to check balances and troubleshoot missing returns. The calculation reference explains coverage, currency exposure, risk and validation.
+
+### Upgrade
+
+- Action required: none.
+- Rollback: compatible with 0.8.0. The input files, calculations and report formats are unchanged.
+
 ## [0.8.0] - 2026-12-26
 
 ### Changed
