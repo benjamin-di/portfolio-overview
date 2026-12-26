@@ -59,18 +59,24 @@ cash:
 """
 
 
-def init_portfolio(directory: Path | str, *, force: bool = False) -> Path:
-    """Scaffold a minimal valid portfolio directory (`portfolio.yaml`, `lots.yaml`, `cash.yaml`)."""
+def init_portfolio(directory: Path | str, *, force: bool = False, empty: bool = False) -> Path:
+    """Write configuration and, unless empty, starter holdings and cash."""
     root = Path(directory)
-    cfg_path = root / "portfolio.yaml"
-    if cfg_path.exists() and not force:
-        raise FileExistsError(f"{cfg_path} already exists (pass --force to overwrite)")
+    starter = {} if empty else {"lots.yaml": _STARTER_LOTS_YAML, "cash.yaml": _STARTER_CASH_YAML}
+    if not force:
+        for name in ("portfolio.yaml", *starter):
+            path = root / name
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(f"{path} already exists (pass --force to overwrite)")
+    if not empty and (root / "ibkr-flex").exists():
+        raise ValueError("Use init --empty for a portfolio with IBKR Flex statements")
     root.mkdir(parents=True, exist_ok=True)
     today = market_calendar.completed_reporting_day(datetime.now(UTC))
     anchor = date(today.year - 1, 12, 31).isoformat()
-    cfg_path.write_text(_STARTER_PORTFOLIO_YAML.format(anchor=anchor), encoding="utf-8")
-    (root / "lots.yaml").write_text(_STARTER_LOTS_YAML, encoding="utf-8")
-    (root / "cash.yaml").write_text(_STARTER_CASH_YAML, encoding="utf-8")
+    files = {"portfolio.yaml": _STARTER_PORTFOLIO_YAML.format(anchor=anchor), **starter}
+    for name, content in files.items():
+        with (root / name).open("w" if force else "x", encoding="utf-8") as handle:
+            handle.write(content)
     return root
 
 

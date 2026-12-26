@@ -45,8 +45,9 @@ def test_demo_portfolio_evaluates_and_reconciles_to_nav():
     assert report.bond_analytics["summary"]["clean_mv_current_yield"] == pytest.approx(6.5 / 99.5 * 100.0, abs=0.05)
     assert report.bond_analytics["summary"]["dv01_weighted_ytc"] > 0.0
 
-    # Performance linked TWR populated from daily-performance.json.
-    twr = report.performance["period_twr"]["twr"]
+    # Explicit returns still take precedence when supplied by a caller.
+    book.daily_performance = load_book(Path(__file__).parent / "fixtures").daily_performance
+    twr = evaluate(book).performance["period_twr"]["twr"]
     assert twr is not None
     assert twr == pytest.approx((1 + 1200 / 250000) * (1 + 2500 / 251200) - 1, abs=1e-12)
 
@@ -543,11 +544,13 @@ def test_ibkr_accruals_issues_nav_check_unrealized_and_futures_risk_notional():
 
 
 def test_mwr_works_with_opening_nav_only_and_allocation_by_nav_reconciles():
+    from dataclasses import replace
     from datetime import date
 
     from portfolio_overview.schema import CashFlow
 
     book = load_book(DEMO_DIR)
+    book.lots[1] = replace(book.lots[1], cost_basis_base=None)
     base_report = evaluate(book)
     assert sum(base_report.allocation_by_nav.values()) == pytest.approx(base_report.nav, abs=1e-6)
     assert any(f["code"] == "cost_basis_fx_approximated" for f in base_report.findings)

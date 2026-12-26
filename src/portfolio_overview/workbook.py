@@ -270,7 +270,7 @@ def _write_performance_and_risk(wb: Workbook, report: PortfolioReport) -> None:
         ("Annualised TWR", "annualised_twr", _PCT_FMT),
         ("Annualised Volatility (Arithmetic)", "annualised_volatility", _PCT_FMT),
         ("Annualised Volatility (Log)", "annualised_log_volatility", _PCT_FMT),
-        ("Downside Semi-Deviation", "downside_semi_deviation", _PCT_FMT),
+        ("Downside Semi-Deviation", "annualised_semi_deviation", _PCT_FMT),
         ("Max Drawdown", "max_drawdown", _PCT_FMT),
         ("Max Drawdown Duration (Days)", "max_drawdown_duration_days", _INT_FMT),
         ("Longest Recovery (Days)", "longest_recovery_days", _INT_FMT),

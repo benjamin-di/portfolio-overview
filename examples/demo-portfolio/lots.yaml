@@ -18,6 +18,7 @@ lots:
     asset_class: Equity
     qty: 2000
     avg_cost_local: 22.0
+    cost_basis_base: 48400.0
     country: Germany
     sector: Financials
     issuer: Synthetic Euro Bank
@@ -30,6 +31,7 @@ lots:
     is_bond: true
     qty: 100000
     avg_cost_local: 97.5
+    cost_basis_base: 107250.0
     country: Germany
     sector: Financials
     issuer: Synthetic Euro Bank

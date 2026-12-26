@@ -1,13 +1,13 @@
 [project]
 name = "portfolio-overview"
-version = "0.6.1"
-description = "Data-contract, base-currency-agnostic multi-custodian portfolio valuation, performance, risk, bond analytics, and Excel workbook engine"
+version = "0.7.0"
+description = "Local portfolio analytics for Python and the CLI. Combine IBKR Flex and manual holdings across currencies in Excel and JSON."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "benjamin-di" }]
 requires-python = ">=3.11.5"
-keywords = ["portfolio", "accounting", "valuation", "twr", "var", "expected-shortfall", "ibkr", "finance", "openpyxl"]
+keywords = ["portfolio", "accounting", "valuation", "twr", "var", "expected-shortfall", "ibkr", "finance", "openpyxl", "portfolio-analytics", "multi-currency", "ibkr-flex", "excel", "quantlib", "bonds"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -56,6 +56,15 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/portfolio_overview"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"examples/demo-portfolio/bonds.yaml" = "portfolio_overview/demo_inputs/bonds.yaml"
+"examples/demo-portfolio/cash.yaml" = "portfolio_overview/demo_inputs/cash.yaml"
+"examples/demo-portfolio/financing.yaml" = "portfolio_overview/demo_inputs/financing.yaml"
+"examples/demo-portfolio/income.yaml" = "portfolio_overview/demo_inputs/income.yaml"
+"examples/demo-portfolio/lots.yaml" = "portfolio_overview/demo_inputs/lots.yaml"
+"examples/demo-portfolio/market-history.csv" = "portfolio_overview/demo_inputs/market-history.csv"
+"examples/demo-portfolio/portfolio.yaml" = "portfolio_overview/demo_inputs/portfolio.yaml"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

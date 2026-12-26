@@ -1,0 +1,13 @@
+income:
+  - date: "2026-03-16"
+    account: BrokerAlpha
+    isin: SYNTH_EQ_US01
+    kind: dividend
+    amount_base: 450.0
+    ccy: USD
+  - date: "2026-05-15"
+    account: CustodianBeta
+    isin: SYNTH_AT1_01
+    kind: coupon
+    amount_base: 3575.0
+    ccy: EUR

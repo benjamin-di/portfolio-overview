@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.0] - 2026-12-26
+
+### Added
+
+- Run `portfolio-overview demo --out report` to build a local workbook and JSON report from editable synthetic holdings, prices and income.
+- Start personal imports with `init --empty` and use `validate --strict` to reject warnings and errors. Validation now lists findings on stderr.
+
+### Fixed
+
+- Show annualised downside semi-deviation in the workbook and protect existing holdings and cash files during initialization.
+
+### Upgrade
+
+- Action required: none.
+- Rollback: compatible with 0.6.1. Omit the new commands and flags when using older versions.
+
 ## [0.6.1] - 2026-12-26
 
 ### Security
